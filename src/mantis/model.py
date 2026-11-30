@@ -765,7 +765,7 @@ class DiageneticModel:
         solver_section = [
             ("--solver <backend>", cur_solver, "Backend solver choice ('monolithic' or 'coupled')"),
             ("--solver-tol <float>", cur_tol, "Newton convergence tolerance (e.g. 1e-3)"),
-            ("--numerical-jacobian", cur_jac, "Use finite-difference Jacobian instead of SymPy analytical"),
+            ("--numerical-jacobian", cur_jac, "Use finite-difference Jacobian instead of analytical Jacobian"),
             ("--max-newton-iters <int>", cur_max_iters, "Maximum Newton iterations allowed per timestep"),
             ("--newton-norm <choice>", cur_norm, "Residual norm formulation ('linf' or 'wrms')"),
             ("--newton-target-optimal <int>", cur_opt_iters, "Target Newton iterations for timestep expansion"),
@@ -824,7 +824,7 @@ class DiageneticModel:
         parser.add_argument(
             "--numerical-jacobian",
             action="store_true",
-            help=f"Use finite-difference Jacobian instead of SymPy analytical (default: {cur_jac})",
+            help=f"Use finite-difference Jacobian instead of analytical Jacobian (default: {cur_jac})",
         )
         parser.add_argument(
             "--max-newton-iters",
@@ -1133,7 +1133,7 @@ class DiageneticModel:
         return False, "no reactions or species depend on pH or Hplus"
 
     def classify_jacobian_strategy(self) -> tuple[bool, str]:
-        """Classify whether the model requires the vectorized numerical Jacobian or analytical SymPy Jacobian.
+        """Classify whether the model requires the vectorized numerical Jacobian or analytical Jacobian.
 
         Classification Heuristic:
         - Tier 1 (Static / Uncoupled Speciation): All speciation fractions are constant scalars or depend only on fixed constants.
@@ -1227,7 +1227,7 @@ class DiageneticModel:
                 return True, f"dynamic carbonate equilibrium coupled to mineral saturation ({sat_rxn_name})"
 
         # 4. Otherwise, all speciation fractions are static scalars (fixed pH, constant Kd)
-        return False, "all speciation fractions are static scalars / uncoupled (analytical SymPy Jacobian is mathematically exact)"
+        return False, "all speciation fractions are static scalars / uncoupled (analytical Jacobian is mathematically exact)"
 
     def setup(self, plot_queue=None) -> tuple[data_container, data_container, data_container, list[str], np.ndarray, data_container, Any]:
         """Assembles grid, species variables, transport coefficients, and compiles reaction equations."""
@@ -1333,7 +1333,12 @@ class DiageneticModel:
             ph_scale = str(carb_cfg.get("ph_scale", carb_cfg.get("pH_scale", self.p_dict.get("ph_scale", "free")))).lower().strip()
 
             temp_val = self.mp.temp
-            temp_c = float(temp_val[0] if isinstance(temp_val, (list, tuple, np.ndarray)) else temp_val)
+            if isinstance(temp_val, (list, tuple)) or (
+                isinstance(temp_val, np.ndarray) and temp_val.ndim > 0
+            ):
+                temp_c = float(temp_val[0])
+            else:
+                temp_c = float(temp_val)
 
             carb_constants = calc_carbonate_constants(
                 temp_c=temp_c, salinity=salinity, pressure_bar=pressure_bar, ph_scale=ph_scale
@@ -1774,16 +1779,37 @@ class DiageneticModel:
 
         # Initialize CellVariables
         zeros = np.zeros(self.mp.grid_points)
-        T_profile = np.linspace(self.mp.temp[0], self.mp.temp[1], self.mp.grid_points)
+        temp_raw = self.mp.temp
+        if isinstance(temp_raw, (int, float, np.floating, np.integer)) or (
+            isinstance(temp_raw, np.ndarray) and temp_raw.ndim == 0
+        ):
+            T_profile = np.full(self.mp.grid_points, float(temp_raw), dtype=np.float64)
+        else:
+            t_arr = np.asarray(temp_raw, dtype=np.float64)
+            if t_arr.ndim != 1:
+                raise ValueError(
+                    f"Temperature 'temp' must be a scalar, 2-element [top, bottom] sequence, "
+                    f"or 1D array of length {self.mp.grid_points}; got shape {t_arr.shape}."
+                )
+            if len(t_arr) == 1:
+                T_profile = np.full(self.mp.grid_points, float(t_arr[0]), dtype=np.float64)
+            elif len(t_arr) == 2:
+                z_max = float(self.mp.max_depth) if float(self.mp.max_depth) > 0.0 else 1.0
+                T_profile = float(t_arr[0]) + (float(t_arr[1]) - float(t_arr[0])) * (z / z_max)
+            elif len(t_arr) == self.mp.grid_points:
+                T_profile = t_arr.copy()
+            else:
+                raise ValueError(
+                    f"Temperature 'temp' array length ({len(t_arr)}) does not match "
+                    f"grid size ({self.mp.grid_points}); pass a scalar, [T_top, T_bot], "
+                    f"or a length-{self.mp.grid_points} profile."
+                )
 
         # Depth-dependent hydrostatic pressure & temperature profiles for carbonate thermodynamics
         if is_carbonate and isinstance(carb_cfg, dict):
             from mantis.seawater_carbonate import calc_carbonate_constants
 
-            temp_top = float(self.mp.temp[0]) if isinstance(self.mp.temp, (list, tuple, np.ndarray)) else float(self.mp.temp)
-            temp_bot = float(self.mp.temp[1]) if isinstance(self.mp.temp, (list, tuple, np.ndarray)) and len(self.mp.temp) > 1 else temp_top
-            z_max = float(self.mp.max_depth) if float(self.mp.max_depth) > 0.0 else 1.0
-            T_z = temp_top + (temp_bot - temp_top) * (z / z_max)
+            T_z = T_profile
 
             p0_bar = float(carb_cfg.get("pressure", self.p_dict.get("pressure", 1.0)))
             sal_val = float(carb_cfg.get("salinity", self.p_dict.get("salinity", 34.0)))
@@ -2262,7 +2288,7 @@ class DiageneticModel:
             f"This program comes with ABSOLUTELY NO WARRANTY\n"
             f"This is free software, and you are welcome to redistribute it\n"
             f"under certain conditions; See the LICENSE file for details.\n\n"
-            f"If you use ESBMTK for your research, please cite:\n\n"
+            f"If you use Mantis for your research, please cite:\n\n"
             f"Wortmann, UG (2026). https://doi.org/10.5281/zenodo.24324141\n"
         )
         print(warranty_text)
