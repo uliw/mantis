@@ -139,7 +139,7 @@ model.configure(
 - ~newton_norm~ (str, default: ~"linf"~):
   - *Context*: Residual norm metric (~"linf"~ for maximum cell error or ~"wrms"~ for weighted root-mean-square).
 - ~use_numerical_jacobian~ (bool, default: ~False~):
-  - *Context*: Fallback to finite-difference numerical Jacobian if analytical SymPy Jacobian derivation is skipped or disabled.
+  - *Context*: Fallback to finite-difference numerical Jacobian if analytical Jacobian derivation is skipped or disabled.
 - ~check_reactant_coexistence~ (bool, default: ~False~):
   - *Context*: Diagnostic check verifying mutual exclusivity of incompatible chemical species (e.g., dissolved $\text{O}_2$ and $\text{H}_2\text{S}$).
 
