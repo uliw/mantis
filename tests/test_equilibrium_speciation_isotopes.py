@@ -180,3 +180,18 @@ def test_equilibrium_fractionation_invalid_species_raises_error():
     with pytest.raises(SystemExit):
         validate_and_normalize_speciation(raw_speciation, species_defs)
 
+
+def test_calculate_fractionated_rate_coeff_low_light_fraction():
+    """Verify calculate_fractionated_rate_coeff handles low C_L / C (e.g. 54Fe/Fe ~ 0.06) without clipping to 0.5."""
+    from mantis.diff_lib import calculate_fractionated_rate_coeff
+
+    k_tot = 1.0
+    c_tot = np.array([10.0])
+    ratio = 0.06
+    c_iso = ratio * c_tot
+    alpha = 1.002
+
+    k_l = calculate_fractionated_rate_coeff(k_tot, c_tot, c_iso, alpha)
+    expected = k_tot * alpha / (1.0 + (alpha - 1.0) * ratio)
+    assert np.allclose(k_l, expected, rtol=1e-12)
+

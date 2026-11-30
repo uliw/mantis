@@ -612,6 +612,93 @@ def test_diagenetic_model_blas_threads_config_and_cli(tmp_path):
     assert model.mp.blas_threads == 3
 
 
+def test_diagenetic_model_scalar_and_depth_linear_temp(tmp_path):
+    """Verify scalar float temp works and [T_top, T_bot] interpolates linearly in depth."""
+    import numpy as np
+    from mantis.diff_lib import diff_coeff
+
+    sp_file = tmp_path / "species.py"
+    sp_file.write_text(
+        "species = {\n"
+        "    'Tracer': {\n"
+        "        'phase': 'liquid',\n"
+        "        'include': True,\n"
+        "        'formula': 'Tracer',\n"
+        "        'diffusion': {'m0': 5.0, 'm1': 0.2},\n"
+        "        'bc_top': {'Dirichlet': 1.0},\n"
+        "    }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    rxn_file = tmp_path / "reactions.py"
+    rxn_file.write_text("reactions = []\n", encoding="utf-8")
+
+    # 1. Scalar float temperature
+    m_scalar = DiageneticModel(
+        base_dir=tmp_path,
+        species=sp_file,
+        reactions=rxn_file,
+        constants=None,
+        experiment="test_temp_scalar",
+    )
+    m_scalar.configure(
+        grid_setup=[["0 m", "1 m", "0.01 m", "0.1 m"]],
+        temp=10.0,
+        phi=0.8,
+    )
+    mp_s, _c, _k, _sp, _z, d_mol_s, _fn = m_scalar.setup()
+    expected_d_const = diff_coeff(10.0, 5.0, 0.2, 0.8)
+    assert np.allclose(d_mol_s.Tracer, expected_d_const, rtol=1e-12)
+
+    # 2. [T_top, T_bot] on a stretched non-uniform grid: must vary linearly in physical depth z
+    m_grad = DiageneticModel(
+        base_dir=tmp_path,
+        species=sp_file,
+        reactions=rxn_file,
+        constants=None,
+        experiment="test_temp_grad",
+    )
+    m_grad.configure(
+        grid_setup=[["0 m", "10 m", "0.01 m", "1.0 m"]],
+        temp=[4.0, 19.0],
+        phi=0.8,
+    )
+    mp_g, _c, _k, _sp, z_g, d_mol_g, _fn = m_grad.setup()
+    expected_t_z = 4.0 + 15.0 * (z_g / float(mp_g.max_depth))
+    expected_d_z = diff_coeff(expected_t_z, 5.0, 0.2, 0.8)
+    assert np.allclose(d_mol_g.Tracer, expected_d_z, rtol=1e-12)
+
+
+def test_diagenetic_model_warranty_mentions_mantis(capsys):
+    """Verify _display_warranty cites Mantis rather than ESBMTK."""
+    model = DiageneticModel(
+        base_dir=EXP_DIR,
+        species="species.py",
+        reactions="reactions.py",
+        constants="kinetic_constants_fast.py",
+        experiment="test_warranty",
+    )
+    model._display_warranty(lambda _pkg: "0.9.4")
+    out = capsys.readouterr().out
+    assert "Mantis" in out
+    assert "ESBMTK" not in out
+
+
+def test_check_peclet_numbers_liquid_phase_warning(capsys):
+    """Verify check_peclet_numbers warns for modern phase='liquid' species when Pe > 2."""
+    from mantis.diff_lib import Mesh1D, check_peclet_numbers, data_container
+
+    mesh = Mesh1D(dx=0.1, nx=10)
+    mp = data_container({"w": 1.0, "advection": 0.0})
+    d_mol = data_container({"Tracer": 1e-3, "D_bio": 0.0})
+    bc_map = {"Tracer": {"type": "Dirichlet", "phase": "liquid"}}
+
+    check_peclet_numbers(mesh, mp, d_mol, ["Tracer"], bc_map)
+    out = capsys.readouterr().out
+    assert "Tracer" in out
+    assert "Pe > 2" in out
+
+
 
 
 

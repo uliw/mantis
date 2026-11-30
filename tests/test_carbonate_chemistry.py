@@ -313,4 +313,31 @@ def test_deep_column_depth_dependent_carbonate_constants(tmp_path: Path):
     assert mp.Ksp_calcite[-1] != pytest.approx(mp.Ksp_calcite[0], rel=1e-2)
 
 
+def test_analytical_carbonate_jacobian_with_depth_arrays(tmp_path: Path):
+    """Verify generated compute_chemical_jacobian runs when K1_carb/K2_carb/pK1_carb/pK2_carb are 1D depth arrays."""
+    from mantis import DiageneticModel
+
+    simplefe_dir = Path(__file__).resolve().parent.parent / "src" / "mantis" / "examples" / "SimpleFe"
+    model = DiageneticModel(
+        base_dir=tmp_path,
+        species=simplefe_dir / "species.py",
+        reactions=simplefe_dir / "reactions.py",
+        constants=simplefe_dir / "kinetic_constants.py",
+        equations=tmp_path / "equations_jac_vec.py",
+    )
+    model.configure(
+        grid_setup=[["0 m", "100 m", "5 m", "10 m"]],
+        temp=[4.0, 19.0],
+        w="0.14 cm/yr",
+        phi=0.8,
+    )
+    mp, c, k, species_transport, _z, _d_mol, _fn = model.setup()
+    assert isinstance(mp.K1_carb, np.ndarray)
+    assert isinstance(mp.pK1_carb, np.ndarray)
+
+    J = mp.reactions_module.compute_chemical_jacobian(c, mp, k, species_transport)
+    assert J.shape == (mp.grid_points, len(species_transport), len(species_transport))
+    assert np.all(np.isfinite(J))
+
+
 

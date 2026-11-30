@@ -469,4 +469,71 @@ reactions = [
     assert "fractionation_factors" not in code
 
 
+def test_isotope_fractionation_optional_limiter(tmp_path):
+    """Verify isotope_fractionation works when the optional limiter is omitted."""
+    from mantis.generate_equation_system import EquationSystemGenerator
+
+    rxn_file = tmp_path / "reactions_no_lim.py"
+    rxn_file.write_text(
+        '''
+limiters = {
+    "SO4": "1.0 / (c.SO4 + K_SO4)",
+}
+reactions = [
+    {
+        "reaction_name": "sulfate_reduction_list",
+        "reaction": "2 POC_fast + SO4 -> H2S_tot",
+        "k_value_name": "POC_fast",
+        "limiters": ["SO4"],
+        "isotope_fractionation": {
+            "SO4_S32 to H2S_tot_S32": ["msr_alpha"],
+        },
+    },
+    {
+        "reaction_name": "sulfate_reduction_str",
+        "reaction": "2 POC_slow + SO4 -> H2S_tot",
+        "k_value_name": "POC_slow",
+        "limiters": ["SO4"],
+        "isotope_fractionation": {
+            "SO4_S32 to H2S_tot_S32": "msr_alpha",
+        },
+    },
+]
+''',
+        encoding="utf-8",
+    )
+
+    validator = ReactionSystemValidator(
+        species_path=SPECIES_FILE,
+        constants_path=CONSTANTS_FILE,
+        reactions_path=rxn_file,
+    )
+    reactions = [
+        {
+            "reaction_name": "sulfate_reduction_list",
+            "reaction": "2 POC_fast + SO4 -> H2S_tot",
+            "k_value_name": "POC_fast",
+            "limiters": ["SO4"],
+            "isotope_fractionation": {
+                "SO4_S32 to H2S_tot_S32": ["msr_alpha"],
+            },
+        },
+        {
+            "reaction_name": "sulfate_reduction_str",
+            "reaction": "2 POC_slow + SO4 -> H2S_tot",
+            "k_value_name": "POC_slow",
+            "limiters": ["SO4"],
+            "isotope_fractionation": {
+                "SO4_S32 to H2S_tot_S32": "msr_alpha",
+            },
+        },
+    ]
+    assert validator.validate_reactions(reactions) == []
+
+    generator = EquationSystemGenerator(reactions=reactions, validator=validator)
+    code = generator.generate_code()
+    compile(code, "<generated>", "exec")
+    assert 'getattr(mp, "msr_alpha", 1.0)' in code
+
+
 
