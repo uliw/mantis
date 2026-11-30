@@ -1564,16 +1564,19 @@ def check_peclet_numbers(mesh, mp, D_mol, species_list, bc_map):
     dx = mesh.dx
 
     for species in species_list:
-        props = bc_map[species]
+        props = bc_map.get(species)
+        if not isinstance(props, dict):
+            continue
 
         # 1. Determine Velocity
-        vel = mp.w
-        if props["type"] == "dissolved":
-            vel = mp.w - mp.advection
+        if props.get("phase") == "liquid" or props.get("type") == "dissolved":
+            vel = mp.w - getattr(mp, "advection", 0.0)
 
             # 2. Determine Diffusion
             # For solids, D_mol is usually 0, so D is just D_bio
-            d_val = getattr(D_mol, species) + D_mol.D_bio
+            d_val = np.asarray(getattr(D_mol, species, 0.0), dtype=np.float64) + np.asarray(
+                getattr(D_mol, "D_bio", 0.0), dtype=np.float64
+            )
 
             # 3. Calculate Pe for every cell
             # We use a small epsilon to avoid division by zero
@@ -2868,7 +2871,7 @@ def calculate_fractionated_rate_coeff(coeff_total, c_total, c_iso, alpha, eps=1e
     safe_tot = np.where(valid, c_tot_np, 1.0)
     safe_iso = np.where(valid, c_iso_np, 1.0)
     ratio_iso = np.where(valid, safe_iso / safe_tot, 1.0)
-    ratio_iso = np.clip(ratio_iso, 0.5, 1.5)
+    ratio_iso = np.clip(ratio_iso, 0.0, 1.0)
     denom_ratio = 1.0 + (alpha_eff - 1.0) * ratio_iso
     return coeff_total * alpha_eff / denom_ratio
 
