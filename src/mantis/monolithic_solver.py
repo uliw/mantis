@@ -1003,7 +1003,7 @@ def run_non_steady_state_solver_monolithic(
 
     f_res_scratch = data_container()
 
-    # Chemical Jacobian evaluation strategy (Analytical SymPy vs Vectorized Finite Difference)
+    # Chemical Jacobian evaluation strategy (Analytical vs Vectorized Finite Difference)
     use_numerical_jacobian = getattr(mp, "use_numerical_jacobian", False)
     jacobian_fn = None if use_numerical_jacobian else getattr(mp, "jacobian_fn", None)
     if jacobian_fn is None and not use_numerical_jacobian:
