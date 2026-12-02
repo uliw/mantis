@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.9.4] - 2026-12-02
+
+### Added
+
+- **Expanded Test Coverage**:
+  - Added tests for analytical carbonate Jacobian evaluation with depth arrays (`tests/test_carbonate_chemistry.py`).
+  - Added tests for scalar and depth-dependent temperature profiles, liquid-phase Peclet number warnings, and warranty text (`tests/test_diagenetic_model.py`).
+  - Added tests for isotope fractionation without optional limiters (`tests/test_generate_equation_system.py`) and equilibrium speciation isotopes (`tests/test_equilibrium_speciation_isotopes.py`).
+
+### Changed
+
+- **Documentation & Terminology**:
+  - Standardized Jacobian descriptions across `src/mantis/`, bundled examples, tests, and `Tutorial_4` (`docs/Tutorial_4.org`, `docs/Tutorial_4.md`) by removing redundant "SymPy" references.
+  - Shortened and updated `README.md`.
+
+### Fixed
+
+- **Temperature Profile & Citation Handling (`model.py`)**:
+  - Improved temperature profile handling to support scalars, 2-element sequences, and full depth arrays with clearer validation error messages.
+  - Updated warranty/citation text from ESBMTK to Mantis.
+- **Equation System Generation (`generate_equation_system.py`)**:
+  - Improved isotope fractionation handling for `alpha` and optional `lim` parameters.
+  - Hardened `K1`/`K2` carbonate constant handling with `None` checks and explicit array conversion.
+- **Diffusion & Boundary Conditions (`diff_lib.py`)**:
+  - Safely accessed `bc_map` properties and `advection` attributes with fallbacks, and enforced explicit array dtype conversion in diffusion calculations.
+  - Adjusted isotope fractionation ratio clipping bounds from `[0.5, 1.5]` to `[0.0, 1.0]`.
+
 ## [0.9.3] - 2026-11-27
 
 ### Added
