@@ -267,8 +267,8 @@ class VariableArray(ArrayProxy):
         pass
 
 
-DEFAULT_SALINITY = 35.0
-DEFAULT_PRESSURE_BAR = 1.01
+DEFAULT_SALINITY = 0.0
+DEFAULT_PRESSURE_BAR = 1.0
 
 
 def seawater_viscosity(T, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
@@ -282,9 +282,9 @@ def seawater_viscosity(T, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
     T : float or array-like
         Temperature in degrees Celsius.
     S : float or array-like, optional
-        Practical salinity in PSU (default: 35.0).
+        Practical salinity in PSU (default: 0.0, freshwater).
     P : float or array-like, optional
-        Total pressure in bar (default: 1.01).
+        Total pressure in bar (default: 1.0).
 
     Returns
     -------
@@ -310,7 +310,7 @@ def diff_coeff(T, m0, m1, phi, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
 
     Computes the infinite-dilution pure-water diffusivity from Boudreau (1997,
     Table 4.6), scales by the Stokes-Einstein seawater viscosity ratio
-    ``mu(T, 0, P_atm) / mu(T, S, P)``, and divides by the tortuosity factor
+    ``mu(T, 0, 1.0) / mu(T, S, P)``, and divides by the tortuosity factor
     ``1 - ln(phi^2)``.
 
     Parameters
@@ -322,9 +322,9 @@ def diff_coeff(T, m0, m1, phi, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
     phi : float, array-like, or CellVariable
         Sediment porosity fraction in (0, 1).
     S : float or array-like, optional
-        Practical salinity in PSU (default: 35.0). Set ``S=0.0`` for freshwater.
+        Practical salinity in PSU (default: 0.0, freshwater).
     P : float or array-like, optional
-        Total pressure in bar (default: 1.01).
+        Total pressure in bar (default: 1.0).
 
     Returns
     -------
@@ -351,9 +351,9 @@ def boudreau_o2(T, phi, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
     phi : float, array-like, or CellVariable
         Sediment porosity fraction in (0, 1).
     S : float or array-like, optional
-        Practical salinity in PSU (default: 35.0).
+        Practical salinity in PSU (default: 0.0, freshwater).
     P : float or array-like, optional
-        Total pressure in bar (default: 1.01).
+        Total pressure in bar (default: 1.0).
 
     Returns
     -------
