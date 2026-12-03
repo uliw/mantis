@@ -272,10 +272,13 @@ def generate_simulation_report(
     else:
         temp_str = str(temp_val)
 
+    sal_disp = getattr(mp, "salinity", getattr(mp, "S", 35.0))
+    p_disp = getattr(mp, "pressure", getattr(mp, "P", 1.01))
+
     table1_rows = [
-        {"Parameter": "Salinity", "Symbol": "$S$", "Depth Profile": "Constant", "Value": str(getattr(mp, "S", "35")), "Unit": "–"},
+        {"Parameter": "Salinity", "Symbol": "$S$", "Depth Profile": "Constant", "Value": f"{float(sal_disp):.4g}", "Unit": "–"},
         {"Parameter": "Temperature", "Symbol": "$T_C$", "Depth Profile": "Linear / Constant", "Value": temp_str, "Unit": "°C"},
-        {"Parameter": "Pressure", "Symbol": "$P$", "Depth Profile": "Constant", "Value": str(getattr(mp, "P", "1.013")), "Unit": "bar"},
+        {"Parameter": "Pressure", "Symbol": "$P$", "Depth Profile": "Constant", "Value": f"{float(p_disp):.4g}", "Unit": "bar"},
         {"Parameter": "Porewater pH", "Symbol": r"$\mathrm{pH}$", "Depth Profile": "Constant", "Value": str(getattr(mp, "pH", "7.5")), "Unit": "–"},
         {"Parameter": "Porosity", "Symbol": r"$\phi$", "Depth Profile": "Profile / Constant", "Value": str(phi_val), "Unit": "–"},
         {"Parameter": "Sediment Dry Density", "Symbol": r"$\rho_{\mathrm{sed}}$", "Depth Profile": "Constant", "Value": str(getattr(mp, "rho_sed", "2.6")), "Unit": r"$\mathrm{g\,cm^{-3}}$"},
