@@ -1979,7 +1979,7 @@ class DiageneticModel:
 
                 if diff_fn is not None:
                     sig = inspect.signature(diff_fn)
-                    kwargs = {}
+                    kwargs: dict[str, Any] = {}
                     if "T" in sig.parameters:
                         kwargs["T"] = T_profile
                     if "T_profile" in sig.parameters:
