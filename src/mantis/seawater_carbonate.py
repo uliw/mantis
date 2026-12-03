@@ -176,6 +176,100 @@ def calc_bisulfate_constant(
     return _maybe_scalar(Ks_P)
 
 
+def calc_total_boron(
+    salinity: float | np.ndarray,
+    rho_sw: float | np.ndarray | None = None,
+) -> float | np.ndarray:
+    """Calculate total seawater boron concentration from salinity (Uppström 1974).
+
+    Parameters
+    ----------
+    salinity : float or np.ndarray
+        Practical salinity in PSU.
+    rho_sw : float, np.ndarray, or None, optional
+        If provided (in kg/m^3), converts the result from mol/kg-SW to mol/m^3 (mmol/L).
+
+    Returns
+    -------
+    float or np.ndarray
+        Total boron in mol/kg-SW (or mol/m^3 if ``rho_sw`` is provided).
+
+    References
+    ----------
+    Uppström, L. R. (1974). The boron/chlorinity ratio of deep-sea water from the
+    Pacific Ocean. Deep Sea Research, 21(2), 161-162.
+
+    """
+    S = _maybe_scalar(salinity)
+    bt_mol_kg = 0.0004157 * (S / 35.0)
+    if rho_sw is not None:
+        return _maybe_scalar(bt_mol_kg * _maybe_scalar(rho_sw))
+    return _maybe_scalar(bt_mol_kg)
+
+
+def calc_borate_constant(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+    ph_scale: str = "free",
+) -> float | np.ndarray:
+    """Calculate stoichiometric boric acid dissociation constant ``K_B`` in seawater.
+
+    Parameters
+    ----------
+    temp_c : float or np.ndarray
+        Temperature in degrees Celsius.
+    salinity : float or np.ndarray, optional
+        Practical salinity in PSU (default: 34.0).
+    pressure_bar : float or np.ndarray, optional
+        Hydrostatic pressure in bars (default: 1.0).
+    ph_scale : str, optional
+        pH scale convention: ``'free'`` (default) or ``'total'``.
+
+    Returns
+    -------
+    float or np.ndarray
+        Stoichiometric ``K_B`` in mol/kg-SW on the requested pH scale.
+
+    References
+    ----------
+    - 1 atm constant (Total scale): Dickson, A. G. (1990). Thermodynamics of the
+      dissociation of boric acid in synthetic seawater from 273.15 to 318.15 K.
+      Deep Sea Research Part A, 37(5), 755-766.
+    - Pressure correction: Millero, F. J. (1995). Geochimica et Cosmochimica Acta,
+      59(4), 661-677 (Table 9).
+
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+    scale_norm = str(ph_scale).lower().strip()
+    if scale_norm not in ("free", "total"):
+        raise ValueError(f"Invalid ph_scale '{ph_scale}'. Supported scales are 'free' and 'total'.")
+
+    sqrt_S = np.sqrt(S)
+    ln_KB_0 = (
+        (-8966.90 - 2890.53 * sqrt_S - 77.942 * S + 1.728 * (S**1.5) - 0.0996 * (S**2)) / T_k
+        + (148.0248 + 137.1942 * sqrt_S + 1.62142 * S)
+        + (-24.4344 - 25.085 * sqrt_S - 0.2474 * S) * np.log(T_k)
+        + 0.053105 * sqrt_S * T_k
+    )
+    deltaVB = -29.48 + 0.1622 * T_c - 0.002608 * (T_c**2)
+    kappaB = -2.84 / 1000.0
+    lnKBfac = (-deltaVB + 0.5 * kappaB * P_bar) * P_bar / (R_GAS_BAR * T_k)
+    KB_total = np.exp(ln_KB_0 + lnKBfac)
+
+    if scale_norm == "free":
+        Ks_P = calc_bisulfate_constant(temp_c=T_c, salinity=S, pressure_bar=P_bar)
+        St = calc_total_sulfate(salinity=S)
+        KB = KB_total / (1.0 + St / Ks_P)
+    else:
+        KB = KB_total
+
+    return _maybe_scalar(KB)
+
+
 def calc_seawater_density(
     temp_c: float | np.ndarray,
     salinity: float | np.ndarray = 34.0,
