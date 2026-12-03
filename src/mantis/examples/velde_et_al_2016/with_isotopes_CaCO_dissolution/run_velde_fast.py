@@ -55,14 +55,17 @@ if __name__ == "__main__":
         ],
         t_end="2 kyr",
         dt_max="10 year",
-        temp=[10.0, 10.1],
+        temp=[10.0, 10.0],
+        salinity=35.0,
+        pressure=1.013,
         w="0.2 cm/yr",
         phi=0.8,
         isotopes=True,
         bioturbation={
             "BT0": "4 cm^2/year",
-            "depth": "6 cm",
+            "depth": "7.6 cm",
             "attenuation": "2 cm",
+            "solutes": False,
         },
     )
 
@@ -80,7 +83,7 @@ if __name__ == "__main__":
         d34 = get_total_delta(result.c, result.mp, species="SO4, H2S_tot, FeS", isotope_standart="S")
         print(f"d34S = {d34:.2f}")
 
-    total_iron = df.c_Fe2_total + df.c_Fe3 + df.c_FeS
+    total_iron = (df.phi / (1.0 - df.phi)) * df.c_Fe2_total + df.c_Fe3 + df.c_FeS
     print(f"total_iron diff = {total_iron.max() - total_iron.min():.2e}")
     print(f"max FeS = {df.c_FeS.max():.4e} mmol/L")
     print(f"max H2S_tot = {df.c_H2S_tot.max():.4e} mmol/L")

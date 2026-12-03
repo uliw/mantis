@@ -44,6 +44,8 @@ if __name__ == "__main__":
         t_end="2 kyr", # max run time 
         dt_max="1 year", # max dt 
         temp=[10.0, 10.1], # temperature field 
+        salinity=35.0, # bottom-water salinity (PSU)
+        pressure=1.013, # SWI total pressure (bar)
         w="0.2 cm/yr", # sedimentation rate 
         phi=0.8, # porosity 
     )

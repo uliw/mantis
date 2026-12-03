@@ -119,7 +119,6 @@ reactions = [
         "reaction": "HS + 8 Fe3 -> SO4 + 8 Fe2_total",
         "k_value_name": "Fe3_hs",
         # "limiters": ["Fe3"],
-        "inhibitors": ["O2"],
     },
     {
         "reaction_name": "Fe2_liq_oxidation",
@@ -129,7 +128,7 @@ reactions = [
     {
         "reaction_name": "Fe2_sorbed_oxidation",
         "reaction": "4 Fe2_sorbed + O2 -> 4 Fe3",
-        "k_value_name": "Fe2_O2",
+        "k_value_name": "Fe2_sorb_O2",
     },
     {
         "reaction_name": "FeS_oxidation",

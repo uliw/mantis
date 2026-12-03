@@ -66,7 +66,7 @@ species = {
         "formula": "SO4",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
-        "bc_top": {"Dirichlet": 28.2},
+        "bc_top": {"Dirichlet": 28.235728},
         "prefill": True,
     },
     "H2S_tot": {
@@ -103,7 +103,7 @@ species = {
     # -------------------------------------------------------------------------
     "Fe2_total": {
         "phase": "mixed",
-        # "basis": "porewater",
+        "basis": "porewater",
         "include": True,
         "formula": "Fe2",
         "diff_coeff_function": "diff_coeff",
@@ -119,14 +119,14 @@ species = {
         "include": True,
         "formula": "CH2O6",
         "diffusion": None,
-        "bc_top": {"Robin": "365 umol/(cm^2 * yr)"},
+        "bc_top": {"Robin": "365.25 umol/(cm^2 * yr)"},
     },
     "POC_slow": {
         "phase": "solid",
         "include": True,
         "formula": "CH2O6",
         "diffusion": None,
-        "bc_top": {"Robin": "183 umol/(cm^2 * yr)"},
+        "bc_top": {"Robin": "182.625 umol/(cm^2 * yr)"},
     },
     "Fe3": {
         "phase": "solid",
@@ -155,16 +155,17 @@ speciation = {
     "sulfide_acid_base": {
         "type": "acid_base",
         "primary": "H2S_tot",
-        "constants": {"pKa1": 7.0},
+        # Match Van de Velde et al. (2016) single lumped HS^- species (100% HS, 0% H2S)
+        "constants": {"pKa1": -99.0},
         "species": {
             "HS": {
                 "phase": "liquid",
-                "fraction": "Ka1 / (Hplus + Ka1)",
+                "fraction": "1.0",
                 "include_in_TA": 1.0,
             },
             "H2S": {
                 "phase": "liquid",
-                "fraction": "Hplus / (Hplus + Ka1)",
+                "fraction": "0.0",
             },
         },
     },
@@ -172,8 +173,8 @@ speciation = {
         "type": "partition",
         "primary": "Fe2_total",
         "fractions": {
-            "dissolved": "1.0 / (1.0 + k.Fe2_p_eq)",
-            "sorbed": "k.Fe2_p_eq / (1.0 + k.Fe2_p_eq)",
+            "dissolved": "1.0 / (1.0 + ((1.0 - phi) / phi) * k.Fe2_p_eq)",
+            "sorbed": "(((1.0 - phi) / phi) * k.Fe2_p_eq) / (1.0 + ((1.0 - phi) / phi) * k.Fe2_p_eq)",
         },
         "species": {
             "Fe2_liq": {"phase": "liquid", "alias_of": "Fe2_total.dissolved"},

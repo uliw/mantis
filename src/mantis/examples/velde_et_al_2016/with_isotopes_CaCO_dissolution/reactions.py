@@ -132,7 +132,7 @@ reactions = [
         "reaction_name": "hs_oxidation",
         "reaction": "1 HS + 2 O2 + 1 TA -> 1 SO4",
         "k_value_name": "H2S_tot_O2",
-        "limiters": ["O2_H2S_tot"],
+        # "limiters": ["O2_H2S_tot"],
         "isotope_species": {"SO4": "SO4_S32", "H2S_tot": "H2S_tot_S32", "HS": "HS_S32"},
         "isotope_fractionation": {
             "HS_S32 to S0_S32": ["H2S_tot_O2_alpha", "H2S_tot_alpha"]
@@ -142,14 +142,18 @@ reactions = [
         "reaction_name": "sulfide_mediated_iron_reduction_velde",
         "reaction": "HS + 8 Fe3 -> SO4 + 8 Fe2_total + 15 TA",
         "k_value_name": "Fe3_hs",
-        "limiters": ["Fe3"],
-        "inhibitors": ["O2"],
+        # "limiters": ["Fe3"],
         "isotope_species": {"SO4": "SO4_S32", "H2S_tot": "H2S_tot_S32", "HS": "HS_S32"},
     },
     {
-        "reaction_name": "Fe2_oxidation",
-        "reaction": "4 Fe2_total + O2 + 8 TA -> 4 Fe3",
+        "reaction_name": "Fe2_liq_oxidation",
+        "reaction": "4 Fe2_liq + O2 + 8 TA -> 4 Fe3",
         "k_value_name": "Fe2_O2",
+    },
+    {
+        "reaction_name": "Fe2_sorbed_oxidation",
+        "reaction": "4 Fe2_sorbed + O2 + 8 TA -> 4 Fe3",
+        "k_value_name": "Fe2_sorb_O2",
     },
     {
         "reaction_name": "FeS_oxidation",

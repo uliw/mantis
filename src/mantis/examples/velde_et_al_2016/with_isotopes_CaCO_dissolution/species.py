@@ -86,7 +86,7 @@ species = {
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "isotopes": {"SO4_S32": "S"},
-        "bc_top": {"Dirichlet": 28.2, "d34S": 21},
+        "bc_top": {"Dirichlet": 28.235728, "d34S": 21},
         "prefill": True,
     },
     "H2S_tot": {
@@ -122,6 +122,7 @@ species = {
     # -------------------------------------------------------------------------
     "Fe2_total": {
         "phase": "mixed",
+        "basis": "porewater",
         "include": True,
         "formula": "Fe2",
         "diff_coeff_function": "diff_coeff",
@@ -136,7 +137,7 @@ species = {
         "include": True,
         "formula": "CH2O6",
         "diffusion": None,
-        "bc_top": {"Robin": "365 umol/(cm^2 * yr)", "d13C": -28},
+        "bc_top": {"Robin": "365.25 umol/(cm^2 * yr)", "d13C": -28},
         "isotopes": {"POC_fast_C12": "C"},
     },
     "POC_slow": {
@@ -144,7 +145,7 @@ species = {
         "include": True,
         "formula": "CH2O6",
         "diffusion": None,
-        "bc_top": {"Robin": "183 umol/(cm^2 * yr)", "d13C": -28},
+        "bc_top": {"Robin": "182.625 umol/(cm^2 * yr)", "d13C": -28},
         "isotopes": {"POC_slow_C12": "C"},
     },
     "Fe3": {
@@ -237,8 +238,8 @@ speciation = {
         "type": "partition",
         "primary": "Fe2_total",
         "fractions": {
-            "dissolved": "1.0 / (1.0 + k.Fe2_p_eq)",
-            "sorbed": "k.Fe2_p_eq / (1.0 + k.Fe2_p_eq)",
+            "dissolved": "1.0 / (1.0 + ((1.0 - phi) / phi) * k.Fe2_p_eq)",
+            "sorbed": "(((1.0 - phi) / phi) * k.Fe2_p_eq) / (1.0 + ((1.0 - phi) / phi) * k.Fe2_p_eq)",
         },
         "species": {
             "Fe2_liq": {"phase": "liquid", "alias_of": "Fe2_total.dissolved"},
@@ -249,8 +250,8 @@ speciation = {
         "type": "carbonate_system",
         "primary": {"dic": "DIC", "ta": "TA"},
         "species": ["Hplus", "CO3", "HCO3"],
-        "pressure": 1.0,  #
-        "salinity": 34.3,  # 35 PSU bottom water salinity
+        "pressure": 1.013,  # SWI pressure in bar
+        "salinity": 35.0,  # 35 PSU bottom water salinity
         "adjust_omega": True,  # Retain exact boundary values without forcing calcite equilibrium
         "ph_scale": "free",
         "controls": ["DIC", "pH"],

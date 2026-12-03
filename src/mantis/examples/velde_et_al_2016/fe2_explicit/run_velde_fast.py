@@ -55,7 +55,9 @@ if __name__ == "__main__":
         ],
         t_end="2 kyr",
         dt_max="1 year",
-        temp=[10.0, 10.1],
+        temp=[10.0, 10.0],
+        salinity=35.0,
+        pressure=1.013,
         w="0.2 cm/yr",
         phi=0.8,
         isotopes=False,
@@ -63,6 +65,7 @@ if __name__ == "__main__":
             "BT0": "4 cm^2/year",
             "depth": "7.6 cm",
             "attenuation": "2 cm",
+            "solutes": False,
         },
     )
 

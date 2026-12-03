@@ -16,9 +16,9 @@ General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
-"""run_velde_model.py
+"""run_velde_fast.py
 
-10-meter Velde Sediment Diagenesis Simulation with Pyrite Precipitation and Sulfur Isotopes.
+10-cm Van de Velde et al. (2016) Sediment Diagenesis Simulation (no isotopes).
 
 Solves the coupled reactive-transport system using the analytical Jacobian
 and Numba Block TDMA solver (solve_block_tridiagonal_thomas), driven by the
@@ -26,10 +26,10 @@ declarative DiageneticModel interface.
 
 Usage:
 ------
-    python run_velde_model.py                       # Run standard simulation
-    python run_velde_model.py --help                # Show CLI options
-    python run_velde_model.py --video "10 year"     # Enable live video recording
-    python run_velde_model.py --numerical-jacobian  # Use finite-difference Jacobian
+    python run_velde_fast.py                       # Run standard simulation
+    python run_velde_fast.py --help                # Show CLI options
+    python run_velde_fast.py --video "10 year"     # Enable live video recording
+    python run_velde_fast.py --numerical-jacobian  # Use finite-difference Jacobian
 """
 
 from mantis import DiageneticModel
@@ -49,13 +49,15 @@ if __name__ == "__main__":
     model.configure(
         # video_dt = "1 year",
         grid_setup=[
-            ["0 cm", "0.1 cm", "0.1 mm", "0.05 mm"],
+            ["0 cm", "0.1 cm", "0.05 mm", "0.05 mm"],
             ["0.1 cm", "4.0 cm", "0.05 mm", "0.05 mm"],
-            ["4.0 cm", "50 cm", "0.05 mm", "1.0 cm"],
+            ["4.0 cm", "10 cm", "0.05 mm", "0.2 cm"],
         ],
         t_end="2 kyr",
         dt_max="1 year",
-        temp=[10.0, 10.1],
+        temp=[10.0, 10.0],
+        salinity=35.0,
+        pressure=1.013,
         w="0.2 cm/yr",
         phi=0.8,
         isotopes=False,
@@ -77,7 +79,7 @@ if __name__ == "__main__":
     df, fqfn = result.save_csv()
     result.save_state()
 
-    total_iron = df.c_Fe2_total + df.c_Fe3 + df.c_FeS
+    total_iron = (df.phi / (1.0 - df.phi)) * df.c_Fe2_total + df.c_Fe3 + df.c_FeS
     print(f"total_iron diff = {total_iron.max() - total_iron.min():.2e}")
     print(f"max FeS = {df.c_FeS.max():.4e} mmol/L")
     print(f"max H2S_tot = {df.c_H2S_tot.max():.4e} mmol/L")
