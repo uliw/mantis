@@ -39,11 +39,16 @@ import numpy as np
 
 from .diff_lib import (
     ArrayProxy,
+    build_species_resolved_flux_spec,
     compute_carbonate_speciation,
+    compute_compaction_velocities,
     data_container,
+    evaluate_acid_base_speciation,
+    evaluate_boundary_speciation,
     evaluate_mixed_phase_fractions,
     get_time_units,
     is_mixed_species_dynamic,
+    resolve_speciated_term_array,
     save_state,
 )
 from .live_plot_lib import parse_time_to_seconds, save_final_pdf, write_to_queue_async
@@ -52,6 +57,7 @@ from .solvers_numba import (
     compute_species_residual_linf,
     compute_species_residual_wrms,
     compute_weighted_residual_norm_wrms,
+    pack_block_tridiagonal_dgbsv_full,
     pack_block_tridiagonal_dgbsv_from_jacobian,
     recommended_blas_threads,
     solve_dgbsv_banded,
@@ -784,12 +790,9 @@ class MonolithicNewtonSystem:
                 else:
                     D_mol_raw = np.asarray(D_mol_val, dtype=np.float64) / np.maximum(d_stored_arr, 1e-30)
 
-                if not is_diss and hasattr(phi_val, "__len__") and len(phi_val) > 1 and np.ndim(w_val) == 0:
-                    phi_inf = float(phi_val[-1])
-                    w_solid: Any = float(w_val) * (1.0 - phi_inf) / np.maximum(1.0 - np.asarray(phi_val, dtype=np.float64), 1e-6)
-                else:
-                    w_solid = w_val
-                w_pw = w_solid - float(getattr(mp, "advection", 0.0))
+                adv_val = float(getattr(mp, "advection", 0.0))
+                w_pw, w_solid_comp = compute_compaction_velocities(w_val, adv_val, phi_val)
+                w_solid: Any = w_solid_comp if not is_diss else w_val
 
                 ab, b_t = build_two_phase_mixed_stencil(
                     z=self.z,
@@ -830,12 +833,9 @@ class MonolithicNewtonSystem:
                         D_eff = np.maximum(D_mol_val + (D_bio_val if bt_solutes else 0.0), 1e-20)
                     else:
                         D_eff = np.maximum(D_bio_val, 1e-20)
-                if is_diss:
-                    w_val = w_val - getattr(mp, "advection", 0.0)
-                else:
-                    if hasattr(phi_val, "__len__") and len(phi_val) > 1 and np.ndim(w_val) == 0:
-                        phi_inf = float(phi_val[-1])
-                        w_val = float(w_val) * (1.0 - phi_inf) / np.maximum(1.0 - np.asarray(phi_val, dtype=np.float64), 1e-6)
+                adv_val = float(getattr(mp, "advection", 0.0))
+                w_pw_comp, w_solid_comp = compute_compaction_velocities(w_val, adv_val, phi_val)
+                w_val = w_pw_comp if is_diss else w_solid_comp
 
                 ab, b_t = build_native_1d_transport_stencil(
                     z=self.z,
@@ -886,12 +886,398 @@ class MonolithicNewtonSystem:
         self.u_old = np.zeros((N, S), dtype=np.float64)
         self.J_chem = np.zeros((N, S, S), dtype=np.float64)
 
+        self.bc_map = bc_map if bc_map is not None else {}
+        self.D_mol = D_mol
+        self._init_species_resolved_diffusion(mp, species_defs, speciation_defs)
+
         self.scale_vec = np.ones(S, dtype=np.float64)
         for s_idx in range(S):
             b0 = self.b_transport[0, s_idx]
             B0 = self.B_trans[0, s_idx]
             bc_c = abs(b0 / B0) if B0 != 0 else 0.0
             self.scale_vec[s_idx] = max(bc_c, 1.0)
+
+    def _compute_dissolved_diff_conductances(
+        self,
+        D_mol_arr: np.ndarray,
+        D_bio_eff: np.ndarray,
+        w_pw_arr: np.ndarray,
+        bc_props: dict[str, Any],
+        mp: Any,
+    ) -> tuple[np.ndarray, float, float]:
+        """Return diffusive face conductances ``(G_int, G_top, G_bot)`` matching Patankar stencils."""
+        N = self.num_cells
+        phi_arr = np.asarray(self.phi_val, dtype=np.float64)
+        if phi_arr.ndim == 0:
+            phi_arr = np.full(N, float(phi_arr), dtype=np.float64)
+
+        d_mol = np.asarray(D_mol_arr, dtype=np.float64)
+        if d_mol.ndim == 0:
+            d_mol = np.full(N, float(d_mol), dtype=np.float64)
+
+        D_eff = np.maximum(d_mol + D_bio_eff, 1e-20)
+        G_int = np.zeros(max(N - 1, 0), dtype=np.float64)
+        if N > 1:
+            d_centers = self.z[1:] - self.z[:-1]
+            aE, _ = _phase_face_weights(phi_arr, D_eff, w_pw_arr, d_centers, scheme="powerlaw")
+            F_int = 0.5 * (phi_arr[:-1] * w_pw_arr[:-1] + phi_arr[1:] * w_pw_arr[1:])
+            G_int = aE - np.maximum(F_int, 0.0)
+
+        G_top = 0.0
+        if bc_props.get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
+            phi_top = float(phi_arr[0])
+            delta_val = float(
+                bc_props.get(
+                    "dbl",
+                    bc_props.get(
+                        "diffusive_boundary_layer",
+                        getattr(mp, "diffusive_boundary_layer", getattr(mp, "dbl", 0.0))
+                        if mp is not None
+                        else 0.0,
+                    ),
+                )
+            )
+            d_in, _ = _phase_boundary_weights(
+                phi_top,
+                float(D_eff[0]),
+                float(w_pw_arr[0]),
+                float(self.z[0]),
+                delta_dbl=delta_val,
+                is_outflow_right=False,
+                D_mol_b=float(d_mol[0]),
+            )
+            G_top = d_in - max(-phi_top * float(w_pw_arr[0]), 0.0)
+
+        G_bot = 0.0
+        if bc_props.get("bot_type", "Neumann") == "Dirichlet" and N > 1:
+            phi_bot = float(phi_arr[-1])
+            d_bot = float(self.z[-1] - self.z[-2]) / 2.0
+            d_out, _ = _phase_boundary_weights(
+                phi_bot,
+                float(D_eff[-1]),
+                float(w_pw_arr[-1]),
+                d_bot,
+                is_outflow_right=True,
+            )
+            G_bot = d_out - max(phi_bot * float(w_pw_arr[-1]), 0.0)
+
+        return G_int, float(G_top), float(G_bot)
+
+    def _init_species_resolved_diffusion(
+        self,
+        mp: Any,
+        species_defs: dict[str, Any],
+        speciation_defs: dict[str, Any],
+    ) -> None:
+        """Precompute differential diffusive conductances and boundary data for speciated pools."""
+        self.has_species_resolved_diffusion = False
+        self._spec_res_cfg = build_species_resolved_flux_spec(
+            self.species_names, species_defs, speciation_defs, self.D_mol, mp
+        )
+        if self._spec_res_cfg is None:
+            return
+
+        N, S = self.num_cells, self.num_species
+        self.has_species_resolved_diffusion = True
+        self._spec_primary_indices: list[int] = self._spec_res_cfg["spec_primary_indices"]
+        self._spec_components: list[dict[str, Any]] = []
+
+        bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
+        D_bio_raw = getattr(self.D_mol, "D_bio", 0.0) if self.D_mol is not None else 0.0
+        D_bio_arr = np.asarray(D_bio_raw, dtype=np.float64)
+        if D_bio_arr.ndim == 0:
+            D_bio_arr = np.full(N, float(D_bio_arr), dtype=np.float64)
+        D_bio_eff = D_bio_arr if bt_solutes else np.zeros(N, dtype=np.float64)
+
+        w_raw = getattr(mp, "w", 0.0)
+        adv_val = float(getattr(mp, "advection", 0.0))
+        w_pw_comp, _ = compute_compaction_velocities(w_raw, adv_val, self.phi_val)
+        w_pw_arr = np.asarray(w_pw_comp, dtype=np.float64)
+        if w_pw_arr.ndim == 0:
+            w_pw_arr = np.full(N, float(w_pw_arr), dtype=np.float64)
+
+        any_top_dir = False
+        any_bot_dir = False
+        for comp_name, comp_cfg in self._spec_res_cfg["components"].items():
+            bc_props = self.bc_map.get(comp_name, {})
+            G_int_ref, G_top_ref, G_bot_ref = self._compute_dissolved_diff_conductances(
+                comp_cfg["D_ref"], D_bio_eff, w_pw_arr, bc_props, mp
+            )
+            has_top = bc_props.get("type", "Dirichlet") in ("Dirichlet", "dissolved")
+            has_bot = bc_props.get("bot_type", "Neumann") == "Dirichlet"
+            any_top_dir = any_top_dir or has_top
+            any_bot_dir = any_bot_dir or has_bot
+
+            term_entries = []
+            for term in comp_cfg["terms"]:
+                G_int_sub, G_top_sub, G_bot_sub = self._compute_dissolved_diff_conductances(
+                    term["D_mol"], D_bio_eff, w_pw_arr, bc_props, mp
+                )
+                dG_int = G_int_sub - G_int_ref
+                dG_top = G_top_sub - G_top_ref if has_top else 0.0
+                dG_bot = G_bot_sub - G_bot_ref if has_bot else 0.0
+                if np.any(dG_int != 0.0) or dG_top != 0.0 or dG_bot != 0.0:
+                    term_entries.append({
+                        "sub_name": term["sub_name"],
+                        "alpha": float(term["alpha"]),
+                        "iso_sub_name": term.get("iso_sub_name"),
+                        "dG_int": dG_int,
+                        "dG_top": float(dG_top),
+                        "dG_bot": float(dG_bot),
+                    })
+
+            if term_entries:
+                self._spec_components.append({
+                    "comp_name": comp_name,
+                    "comp_idx": comp_cfg["comp_idx"],
+                    "iso_parent": comp_cfg.get("iso_parent"),
+                    "has_top_dir": has_top,
+                    "has_bot_dir": has_bot,
+                    "terms": term_entries,
+                })
+
+        if not self._spec_components:
+            self.has_species_resolved_diffusion = False
+            return
+
+        # Precompute fixed boundary speciation where all speciated primaries are Dirichlet
+        self._top_non_dir_primaries = [
+            idx for idx in self._spec_primary_indices
+            if self.bc_map.get(self.species_names[idx], {}).get("type", "Dirichlet") not in ("Dirichlet", "dissolved")
+        ]
+        self._bot_non_dir_primaries = [
+            idx for idx in self._spec_primary_indices
+            if self.bc_map.get(self.species_names[idx], {}).get("bot_type", "Neumann") != "Dirichlet"
+        ]
+        self._c_top_sub_const = (
+            evaluate_boundary_speciation(self.bc_map, mp, side="top")
+            if (any_top_dir and not self._top_non_dir_primaries)
+            else None
+        )
+        self._c_bot_sub_const = (
+            evaluate_boundary_speciation(self.bc_map, mp, side="bot")
+            if (any_bot_dir and not self._bot_non_dir_primaries)
+            else None
+        )
+
+        # Allocate dense block-tridiagonal Jacobian buffers (bandwidth 2*S - 1)
+        bw = 2 * S - 1
+        self.A_full = np.zeros((N, S, S), dtype=np.float64)
+        self.B_full = np.zeros((N, S, S), dtype=np.float64)
+        self.C_full = np.zeros((N, S, S), dtype=np.float64)
+        self.ab_banded_full = np.zeros((3 * bw + 1, N * S), dtype=np.float64, order="F")
+
+        self._unique_sub_keys: list[tuple[str, str | None, str, str | None]] = []
+        seen_keys: set[tuple[str, str | None, str, str | None]] = set()
+        for comp in self._spec_components:
+            iso_p = comp["iso_parent"]
+            c_name = comp["comp_name"]
+            for term in comp["terms"]:
+                key = (term["sub_name"], iso_p, c_name if iso_p else "", term["iso_sub_name"])
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    self._unique_sub_keys.append(key)
+
+    @staticmethod
+    def _resolve_boundary_term_val(
+        b_dict: dict[str, float],
+        term: dict[str, Any],
+        comp_name: str,
+        iso_parent: str | None,
+    ) -> float:
+        """Resolve scalar boundary value for a bulk or isotope-companion sub-species."""
+        sub_name = term["sub_name"]
+        if iso_parent is None:
+            return float(b_dict.get(sub_name, 0.0))
+        iso_sub = term.get("iso_sub_name")
+        if iso_sub and iso_sub in b_dict:
+            return float(b_dict[iso_sub])
+        c_sub = float(b_dict.get(sub_name, 0.0))
+        c_par = float(b_dict.get(iso_parent, 0.0))
+        c_iso = float(b_dict.get(comp_name, 0.0))
+        return (c_sub / c_par) * c_iso if c_par > 1e-30 else 0.0
+
+    def _get_boundary_speciation_dicts(
+        self,
+        u_eval: np.ndarray,
+        mp_eval: Any,
+    ) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+        """Return (top_dict, bot_dict) boundary sub-species dictionaries."""
+        top_dict = self._c_top_sub_const
+        if top_dict is None and any(c["has_top_dir"] for c in self._spec_components):
+            fb_top = {self.species_names[i]: float(u_eval[0, i]) for i in self._top_non_dir_primaries}
+            top_dict = evaluate_boundary_speciation(self.bc_map, mp_eval, side="top", fallback_state=fb_top)
+
+        bot_dict = self._c_bot_sub_const
+        if bot_dict is None and any(c["has_bot_dir"] for c in self._spec_components):
+            fb_bot = {self.species_names[i]: float(u_eval[-1, i]) for i in self._bot_non_dir_primaries}
+            bot_dict = evaluate_boundary_speciation(self.bc_map, mp_eval, side="bot", fallback_state=fb_bot)
+
+        return top_dict, bot_dict
+
+    def evaluate_species_resolved_residual(
+        self,
+        u_eval: np.ndarray,
+        c_eval: Any,
+        mp_eval: Any,
+    ) -> np.ndarray:
+        """Compute differential-diffusion residual vector ``dR`` of shape ``(N, S)``."""
+        N, S = self.num_cells, self.num_species
+        dR = np.zeros((N, S), dtype=np.float64)
+        if not self.has_species_resolved_diffusion:
+            return dR
+
+        evaluate_acid_base_speciation(c_eval, mp_eval)
+        top_dict, bot_dict = self._get_boundary_speciation_dicts(u_eval, mp_eval)
+
+        for comp in self._spec_components:
+            comp_idx = comp["comp_idx"]
+            comp_name = comp["comp_name"]
+            iso_parent = comp["iso_parent"]
+
+            for term in comp["terms"]:
+                c_sub = resolve_speciated_term_array(
+                    c_eval,
+                    term["sub_name"],
+                    iso_parent_comp=iso_parent,
+                    iso_comp_name=comp_name if iso_parent else None,
+                    iso_sub_name=term.get("iso_sub_name"),
+                )
+                if c_sub is None:
+                    continue
+                alpha = term["alpha"]
+
+                if N > 1:
+                    dJ = alpha * term["dG_int"] * (c_sub[:-1] - c_sub[1:])
+                    dR[:-1, comp_idx] += dJ
+                    dR[1:, comp_idx] -= dJ
+
+                if comp["has_top_dir"] and term["dG_top"] != 0.0 and top_dict is not None:
+                    c_top = self._resolve_boundary_term_val(top_dict, term, comp_name, iso_parent)
+                    dR[0, comp_idx] += alpha * term["dG_top"] * (c_sub[0] - c_top)
+
+                if comp["has_bot_dir"] and term["dG_bot"] != 0.0 and bot_dict is not None:
+                    c_bot = self._resolve_boundary_term_val(bot_dict, term, comp_name, iso_parent)
+                    dR[-1, comp_idx] += alpha * term["dG_bot"] * (c_sub[-1] - c_bot)
+
+        return dR
+
+    def assemble_species_resolved_jacobian(
+        self,
+        u_curr: np.ndarray,
+        c_eval: Any,
+        mp_eval: Any,
+        inv_dt: np.ndarray,
+        J_chem: np.ndarray,
+    ) -> None:
+        """Assemble dense ``(N, S, S)`` block-tridiagonal Jacobian including cross-diffusion."""
+        N, S = self.num_cells, self.num_species
+        self.A_full.fill(0.0)
+        self.B_full.fill(0.0)
+        self.C_full.fill(0.0)
+
+        # Base diagonal transport + chemical Jacobian
+        self.B_full[:] = -self.vol[:, None, None] * J_chem
+        diag_idx = np.arange(S)
+        self.B_full[:, diag_idx, diag_idx] += inv_dt
+        if N > 1:
+            self.A_full[1:, diag_idx, diag_idx] = self.A[1:, :]
+            self.C_full[:-1, diag_idx, diag_idx] = self.C[:-1, :]
+
+        # Sync c_eval to unperturbed u_curr and evaluate base speciation
+        for s_idx, s_name in enumerate(self.species_names):
+            c_eval[s_name].value[:] = u_curr[:, s_idx]
+        evaluate_acid_base_speciation(c_eval, mp_eval)
+
+        base_sub: dict[tuple[str, str | None, str, str | None], np.ndarray] = {}
+        for key in self._unique_sub_keys:
+            sub_name, iso_p, c_name, iso_sub = key
+            arr = resolve_speciated_term_array(
+                c_eval,
+                sub_name,
+                iso_parent_comp=iso_p,
+                iso_comp_name=c_name if iso_p else None,
+                iso_sub_name=iso_sub,
+            )
+            if arr is not None:
+                base_sub[key] = arr.copy()
+
+        # Optional dynamic boundary sensitivity for non-Dirichlet primaries at bottom/top
+        top_dict_base, bot_dict_base = self._get_boundary_speciation_dicts(u_curr, mp_eval)
+
+        # Compute exact local sub-species sensitivities dC_sub / du_m over coupled primaries only
+        eps_rel = 1e-7
+        u_work = u_curr.copy()
+        for m_idx in self._spec_primary_indices:
+            m_name = self.species_names[m_idx]
+            delta_m = eps_rel * np.maximum(np.abs(u_curr[:, m_idx]), 1e-6)
+            u_work[:, m_idx] = u_curr[:, m_idx] + delta_m
+            c_eval[m_name].value[:] = u_work[:, m_idx]
+            evaluate_acid_base_speciation(c_eval, mp_eval)
+
+            sens_map: dict[tuple[str, str | None, str, str | None], np.ndarray] = {}
+            for key in self._unique_sub_keys:
+                if key not in base_sub:
+                    continue
+                sub_name, iso_p, c_name, iso_sub = key
+                arr_p = resolve_speciated_term_array(
+                    c_eval,
+                    sub_name,
+                    iso_parent_comp=iso_p,
+                    iso_comp_name=c_name if iso_p else None,
+                    iso_sub_name=iso_sub,
+                )
+                if arr_p is not None:
+                    sens_map[key] = (arr_p - base_sub[key]) / delta_m
+
+            top_dict_p = None
+            if m_idx in self._top_non_dir_primaries and top_dict_base is not None:
+                fb_top_p = {self.species_names[i]: float(u_work[0, i]) for i in self._top_non_dir_primaries}
+                top_dict_p = evaluate_boundary_speciation(self.bc_map, mp_eval, side="top", fallback_state=fb_top_p)
+
+            bot_dict_p = None
+            if m_idx in self._bot_non_dir_primaries and bot_dict_base is not None:
+                fb_bot_p = {self.species_names[i]: float(u_work[-1, i]) for i in self._bot_non_dir_primaries}
+                bot_dict_p = evaluate_boundary_speciation(self.bc_map, mp_eval, side="bot", fallback_state=fb_bot_p)
+
+            for comp in self._spec_components:
+                comp_idx = comp["comp_idx"]
+                comp_name = comp["comp_name"]
+                iso_parent = comp["iso_parent"]
+                for term in comp["terms"]:
+                    key = (term["sub_name"], iso_parent, comp_name if iso_parent else "", term["iso_sub_name"])
+                    d_sub_dm = sens_map.get(key)
+                    if d_sub_dm is None:
+                        continue
+                    alpha = term["alpha"]
+
+                    if N > 1:
+                        k_L = alpha * term["dG_int"] * d_sub_dm[:-1]
+                        k_R = alpha * term["dG_int"] * d_sub_dm[1:]
+                        self.B_full[:-1, comp_idx, m_idx] += k_L
+                        self.C_full[:-1, comp_idx, m_idx] -= k_R
+                        self.B_full[1:, comp_idx, m_idx] += k_R
+                        self.A_full[1:, comp_idx, m_idx] -= k_L
+
+                    if comp["has_top_dir"] and term["dG_top"] != 0.0:
+                        self.B_full[0, comp_idx, m_idx] += alpha * term["dG_top"] * d_sub_dm[0]
+                        if top_dict_p is not None and top_dict_base is not None:
+                            c_top_0 = self._resolve_boundary_term_val(top_dict_base, term, comp_name, iso_parent)
+                            c_top_p = self._resolve_boundary_term_val(top_dict_p, term, comp_name, iso_parent)
+                            self.B_full[0, comp_idx, m_idx] -= alpha * term["dG_top"] * ((c_top_p - c_top_0) / delta_m[0])
+
+                    if comp["has_bot_dir"] and term["dG_bot"] != 0.0:
+                        self.B_full[-1, comp_idx, m_idx] += alpha * term["dG_bot"] * d_sub_dm[-1]
+                        if bot_dict_p is not None and bot_dict_base is not None:
+                            c_bot_0 = self._resolve_boundary_term_val(bot_dict_base, term, comp_name, iso_parent)
+                            c_bot_p = self._resolve_boundary_term_val(bot_dict_p, term, comp_name, iso_parent)
+                            self.B_full[-1, comp_idx, m_idx] -= alpha * term["dG_bot"] * ((c_bot_p - c_bot_0) / delta_m[-1])
+
+            # Restore perturbed primary
+            u_work[:, m_idx] = u_curr[:, m_idx]
+            c_eval[m_name].value[:] = u_curr[:, m_idx]
+
+        evaluate_acid_base_speciation(c_eval, mp_eval)
 
     def load_state(self) -> None:
         """Loads current concentration state into u_curr and u_old."""
@@ -1060,9 +1446,9 @@ def run_non_steady_state_solver_monolithic(
         """Evaluates bulk reaction rates for a given concentration state."""
         for s_idx, s_name in enumerate(mono_system.species_names):
             c_numpy[s_name].value[:] = u_eval[:, s_idx]
+        if mono_system.dynamic_mixed_indices or mono_system.has_species_resolved_diffusion:
+            evaluate_acid_base_speciation(c_numpy, mp_numpy)
         if mono_system.dynamic_mixed_indices:
-            if hasattr(c_numpy, "TA") and hasattr(c_numpy, "DIC"):
-                compute_carbonate_speciation(c_numpy, mp_numpy)
             evaluate_mixed_phase_fractions(
                 c_numpy,
                 mp_numpy,
@@ -1118,6 +1504,8 @@ def run_non_steady_state_solver_monolithic(
                             # 2. Form residual vector R = (eff_phi_vol / dt)*(u - u_old) + T*u - b_trans - vol*rates
                             Tu = mono_system.evaluate_transport_operator(u_curr)
                             R = (mono_system.eff_phi_vol / current_dt) * (u_curr - u_old) + Tu - mono_system.b_transport
+                            if mono_system.has_species_resolved_diffusion:
+                                R += mono_system.evaluate_species_resolved_residual(u_curr, c_numpy, mp_numpy)
                             for s_idx, s_name in enumerate(mono_system.species_names):
                                 r_bulk = rates_base.get(s_name, 0.0)
                                 if hasattr(r_bulk, "value"):
@@ -1153,20 +1541,38 @@ def run_non_steady_state_solver_monolithic(
                             inv_dt = mono_system.eff_phi_vol / current_dt + mono_system.B_trans
                             mono_system.res[:] = -R
 
-                            pack_block_tridiagonal_dgbsv_from_jacobian(
-                                mono_system.A,
-                                inv_dt,
-                                mono_system.C,
-                                mono_system.vol,
-                                mono_system.J_chem,
-                                mono_system.ab_banded,
-                            )
-                            solve_dgbsv_banded(
-                                S,
-                                mono_system.ab_banded,
-                                mono_system.res,
-                                mono_system.delta_u,
-                            )
+                            if mono_system.has_species_resolved_diffusion:
+                                mono_system.assemble_species_resolved_jacobian(
+                                    u_curr, c_numpy, mp_numpy, inv_dt, mono_system.J_chem
+                                )
+                                pack_block_tridiagonal_dgbsv_full(
+                                    mono_system.A_full,
+                                    mono_system.B_full,
+                                    mono_system.C_full,
+                                    mono_system.ab_banded_full,
+                                )
+                                solve_dgbsv_banded(
+                                    S,
+                                    mono_system.ab_banded_full,
+                                    mono_system.res,
+                                    mono_system.delta_u,
+                                    bw=2 * S - 1,
+                                )
+                            else:
+                                pack_block_tridiagonal_dgbsv_from_jacobian(
+                                    mono_system.A,
+                                    inv_dt,
+                                    mono_system.C,
+                                    mono_system.vol,
+                                    mono_system.J_chem,
+                                    mono_system.ab_banded,
+                                )
+                                solve_dgbsv_banded(
+                                    S,
+                                    mono_system.ab_banded,
+                                    mono_system.res,
+                                    mono_system.delta_u,
+                                )
 
                             # 6. Backtracking line search with non-negativity protection
                             is_wrms_ls = (getattr(mp, "newton_line_search_norm", "l2") == "wrms")
@@ -1192,6 +1598,8 @@ def run_non_steady_state_solver_monolithic(
                                 mono_system.update_dynamic_transport(c_numpy, mp_numpy)
                                 Tu_trial = mono_system.evaluate_transport_operator(u_trial)
                                 R_trial = (mono_system.eff_phi_vol / current_dt) * (u_trial - u_old) + Tu_trial - mono_system.b_transport
+                                if mono_system.has_species_resolved_diffusion:
+                                    R_trial += mono_system.evaluate_species_resolved_residual(u_trial, c_numpy, mp_numpy)
                                 for s_idx, s_name in enumerate(mono_system.species_names):
                                     r_bulk = rates_trial.get(s_name, 0.0)
                                     if hasattr(r_bulk, "value"):
@@ -1284,9 +1692,9 @@ def run_non_steady_state_solver_monolithic(
                 # Step accepted
                 governor_stats.total_steps += 1
                 mono_system.sync_to_variables(u_curr)
+                if mono_system.dynamic_mixed_indices or mono_system.has_species_resolved_diffusion:
+                    evaluate_acid_base_speciation(c, mp)
                 if mono_system.dynamic_mixed_indices:
-                    if hasattr(c, "TA") and hasattr(c, "DIC"):
-                        compute_carbonate_speciation(c, mp)
                     evaluate_mixed_phase_fractions(
                         c,
                         mp,
