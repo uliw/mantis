@@ -42,8 +42,8 @@ def _write_minimal_files(
 
 def test_seawater_viscosity_values_and_monotonicity():
     """Verify Kestin/Boudreau (1997 Eq. 4.18) seawater viscosity values, monotonicity, and proxies."""
-    assert pytest.approx(DEFAULT_SALINITY) == 35.0
-    assert pytest.approx(DEFAULT_PRESSURE_BAR) == 1.01
+    assert pytest.approx(DEFAULT_SALINITY) == 0.0
+    assert pytest.approx(DEFAULT_PRESSURE_BAR) == 1.0
 
     # Known reference values (marelac::viscosity / Boudreau 1997 Eq. 4.18)
     mu_0_0 = seawater_viscosity(0.0, S=0.0, P=1.01)
@@ -73,20 +73,21 @@ def test_diff_coeff_viscosity_and_tortuosity():
     phi = np.array([0.6, 0.8, 0.9])
     m0, m1 = 4.99, 0.231
 
-    # Pure water (S=0, P=1.01) must match unscaled Boudreau linear formula / (1 - ln(phi^2))
-    d_pw = diff_coeff(10.0, m0, m1, phi, S=0.0, P=1.01)
+    # Pure water (S=0.0, P=1.0) must match unscaled Boudreau linear formula / (1 - ln(phi^2))
+    d_pw = diff_coeff(10.0, m0, m1, phi)
     expected_pw = (m0 + m1 * 10.0) * 1e-10 / (1.0 - np.log(phi**2))
     np.testing.assert_allclose(d_pw, expected_pw, rtol=1e-12)
+    np.testing.assert_allclose(diff_coeff(10.0, m0, m1, phi, S=0.0, P=1.0), expected_pw, rtol=1e-12)
 
-    # Seawater (S=35, P=1.01) scales by mu(T, 0, P_atm) / mu(T, S, P)
+    # Seawater (S=35, P=1.01) scales by mu(T, 0, 1.0) / mu(T, S, P)
     d_sw = diff_coeff(10.0, m0, m1, phi, S=35.0, P=1.01)
-    mu_ratio = seawater_viscosity(10.0, S=0.0, P=1.01) / seawater_viscosity(10.0, S=35.0, P=1.01)
+    mu_ratio = seawater_viscosity(10.0, S=0.0, P=1.0) / seawater_viscosity(10.0, S=35.0, P=1.01)
     np.testing.assert_allclose(d_sw, expected_pw * mu_ratio, rtol=1e-12)
     assert np.all(d_sw < d_pw)
 
     # High pressure modifies viscosity slightly at cold T (~5 C, 500 bar)
     d_500bar = diff_coeff(5.0, m0, m1, 0.8, S=35.0, P=500.0)
-    d_1bar = diff_coeff(5.0, m0, m1, 0.8, S=35.0, P=1.01)
+    d_1bar = diff_coeff(5.0, m0, m1, 0.8, S=35.0, P=1.0)
     assert d_500bar != pytest.approx(d_1bar, rel=1e-5)
 
 
@@ -154,7 +155,7 @@ species = {
     _write_minimal_files(tmp_path, species_plain)
     monkeypatch.chdir(tmp_path)
 
-    # 1. Defaults & hydrostatic pressure profile
+    # 1. Init defaults (S=0.0, P=1.0) & hydrostatic pressure profile with explicit freshwater config
     m_def = DiageneticModel(
         base_dir=tmp_path,
         species="species.py",
@@ -162,17 +163,26 @@ species = {
         constants="kinetic_constants.py",
         experiment="def_sp",
     )
-    m_def.configure(grid_setup=[["0 m", "10 m", "0.5 m", "0.5 m"]], temp=5.0, phi=0.8)
+    assert m_def.p_dict["salinity"] == pytest.approx(0.0)
+    assert m_def.p_dict["pressure"] == pytest.approx(1.0)
+    assert m_def.p_dict["BT_solutes"] is True
+    m_def.configure(
+        grid_setup=[["0 m", "10 m", "0.5 m", "0.5 m"]],
+        temp=5.0,
+        salinity=0.0,
+        pressure=1.0,
+        phi=0.8,
+    )
     mp_d, c_d, k_d, sp_d, z_d, d_mol_d, _fn = m_def.setup()
-    assert mp_d.salinity == pytest.approx(35.0)
-    assert mp_d.pressure == pytest.approx(1.01)
+    assert mp_d.salinity == pytest.approx(0.0)
+    assert mp_d.pressure == pytest.approx(1.0)
     assert mp_d.BT_solutes is True
-    rho_top = float(calc_seawater_density(temp_c=5.0, salinity=35.0))
-    expected_pz = 1.01 + rho_top * 9.80665 * z_d * 1e-5
+    rho_top = float(calc_seawater_density(temp_c=5.0, salinity=0.0))
+    expected_pz = 1.0 + rho_top * 9.80665 * z_d * 1e-5
     np.testing.assert_allclose(mp_d.pressure_profile, expected_pz, rtol=1e-12)
     np.testing.assert_allclose(
         np.asarray(getattr(d_mol_d.SO4, "value", d_mol_d.SO4)),
-        diff_coeff(5.0, 4.99, 0.231, 0.8, S=35.0, P=expected_pz),
+        diff_coeff(5.0, 4.99, 0.231, 0.8, S=0.0, P=expected_pz),
         rtol=1e-12,
     )
 
@@ -472,3 +482,204 @@ def test_bt_solutes_and_stencils_consistency_dbl_and_swi():
         check_peclet_numbers(mesh_mock, mp_sys_f, d_obj_pe, ["SO4"], bc_map_pe)
     assert "WARNING: Pe > 2" not in buf_t.getvalue()
     assert "WARNING: Pe > 2" in buf_f.getvalue()
+
+
+def test_missing_temp_salinity_pressure_exits_with_error(tmp_path: Path, monkeypatch, capsys):
+    """Verify setup() exits with clear [MANTIS ERROR] if temp, salinity, or pressure is unset."""
+    species_plain = """
+species = {
+    "SO4": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "SO4",
+        "diff_coeff_function": "diff_coeff",
+        "diffusion": {"m0": 4.99, "m1": 0.231},
+        "bc_top": {"Dirichlet": 28.0},
+        "prefill": True,
+    },
+    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
+    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
+}
+"""
+    plain_dir = tmp_path / "plain"
+    plain_dir.mkdir()
+    _write_minimal_files(plain_dir, species_plain)
+    monkeypatch.chdir(plain_dir)
+
+    cases = [
+        ({}, ("'temp'", "'salinity'", "'pressure'")),
+        ({"salinity": 35.0, "pressure": 1.0}, ("'temp'",)),
+        ({"temp": 10.0, "pressure": 1.0}, ("'salinity'",)),
+        ({"temp": 10.0, "salinity": 35.0}, ("'pressure'",)),
+    ]
+    for cfg, expected_tokens in cases:
+        m = DiageneticModel(
+            base_dir=plain_dir,
+            species="species.py",
+            reactions="reactions.py",
+            constants="kinetic_constants.py",
+            experiment="missing_env",
+        )
+        m.configure(grid_setup=[["0 m", "1 m", "0.2 m", "0.2 m"]], phi=0.8, **cfg)
+        with pytest.raises(SystemExit) as exc_info:
+            m.setup()
+        assert exc_info.value.code == 1
+        err_out = capsys.readouterr().err
+        assert "[MANTIS ERROR]" in err_out
+        for tok in expected_tokens:
+            assert tok in err_out
+
+    # Carbonate model setting salinity & pressure in speciation still requires explicit temp
+    carb_dir = tmp_path / "carb_missing_temp"
+    carb_dir.mkdir()
+    species_carb = """
+species = {
+    "DIC": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "CO2",
+        "diffusion": {"m0": 5.06, "m1": 0.275},
+        "bc_top": {"Dirichlet": 2.3},
+    },
+    "TA": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "HCO3",
+        "diffusion": "DIC",
+        "bc_top": {"Dirichlet": 2.4},
+    },
+    "Hplus": {"phase": "liquid", "include": False, "formula": "H", "bc_top": {"Dirichlet": 7.8}},
+    "Ca2": {"phase": "liquid", "include": False, "formula": "Ca", "bc_top": {"Dirichlet": 10.3}},
+    "CO3": {"phase": "liquid", "include": False, "formula": "CO3"},
+    "HCO3": {"phase": "liquid", "include": False, "formula": "HCO3"},
+    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
+    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
+}
+speciation = {
+    "carbonate_system": {
+        "type": "carbonate_system",
+        "primary": {"dic": "DIC", "ta": "TA"},
+        "species": ["Hplus", "CO3", "HCO3"],
+        "salinity": 35.0,
+        "pressure": 1.0,
+        "adjust_omega": False,
+        "controls": ["DIC", "pH"],
+    }
+}
+"""
+    _write_minimal_files(carb_dir, species_carb)
+    monkeypatch.chdir(carb_dir)
+    m_carb = DiageneticModel(
+        base_dir=carb_dir,
+        species="species.py",
+        reactions="reactions.py",
+        constants="kinetic_constants.py",
+        experiment="carb_missing_temp",
+    )
+    m_carb.configure(grid_setup=[["0 m", "1 m", "0.2 m", "0.2 m"]], phi=0.8)
+    with pytest.raises(SystemExit) as exc_info:
+        m_carb.setup()
+    assert exc_info.value.code == 1
+    err_carb = capsys.readouterr().err
+    first_line = err_carb.strip().splitlines()[0]
+    assert "[MANTIS ERROR]" in first_line
+    assert "'temp'" in first_line
+    assert "'salinity'" not in first_line
+    assert "'pressure'" not in first_line
+
+
+def test_lumped_mixed_species_bioturbation_modes():
+    """Verify lumped phase='mixed' species conserve mass and transport properly with D_bio=0, BT_solutes=False, and BT_solutes=True."""
+    N = 40
+    L = 0.20
+    dx = np.full(N, L / N)
+    z = (np.arange(N) + 0.5) * (L / N)
+    phi = np.full(N, 0.8)
+    f_dis = np.full(N, 0.35)
+    D_mol = np.full(N, 1.0e-9)
+    D_bio_on = np.full(N, 4.0e-9)
+
+    bc_nf = {
+        "type": "Neumann",
+        "top": 0.0,
+        "phase": "mixed",
+        "basis": "porewater",
+        "bot_type": "Neumann",
+        "bot": 0.0,
+    }
+    bc_dir = {
+        "type": "Dirichlet",
+        "top": 2.0,
+        "phase": "mixed",
+        "basis": "porewater",
+        "bot_type": "Neumann",
+        "bot": 0.0,
+    }
+
+    for mode_label, d_bio_val, bt_solutes, expected_d_eff in [
+        ("bioturbation_off", 0.0, True, f_dis[0] * D_mol[0]),
+        ("solids_only_bt_solutes_false", D_bio_on, False, f_dis[0] * D_mol[0] + (1.0 - f_dis[0]) * D_bio_on[0]),
+        ("bulk_interphase_bt_solutes_true", D_bio_on, True, f_dis[0] * D_mol[0] + D_bio_on[0]),
+    ]:
+        mp_mode = SimpleNamespace(BT_solutes=bt_solutes, bc_map={"Fe2_total": bc_dir})
+
+        # 1. Exact mass conservation under zero-flux Neumann BCs
+        ab_cons, b_cons = build_two_phase_mixed_stencil(
+            z=z,
+            dx=dx,
+            phi=phi,
+            D_mol_raw=D_mol,
+            D_bio=d_bio_val,
+            w_pw=0.0,
+            w_solid=0.0,
+            f_dis=f_dis,
+            bc_props=bc_nf,
+            mp=mp_mode,
+        )
+        assert np.max(np.abs(b_cons)) == 0.0, mode_label
+        col_sums = ab_cons[1].copy()
+        col_sums[:-1] += ab_cons[2, :-1]
+        col_sums[1:] += ab_cons[0, 1:]
+        assert np.max(np.abs(col_sums)) <= 1e-18, mode_label
+
+        # 2. Uniform steady-state invariance with Dirichlet top + Neumann bot (w=0)
+        ab_dir, b_dir = build_two_phase_mixed_stencil(
+            z=z,
+            dx=dx,
+            phi=phi,
+            D_mol_raw=D_mol,
+            D_bio=d_bio_val,
+            w_pw=0.0,
+            w_solid=0.0,
+            f_dis=f_dis,
+            bc_props=bc_dir,
+            mp=mp_mode,
+        )
+        c_unif = np.full(N, 2.0)
+        Tu = ab_dir[1] * c_unif
+        Tu[1:] += ab_dir[2, :-1] * c_unif[:-1]
+        Tu[:-1] += ab_dir[0, 1:] * c_unif[1:]
+        np.testing.assert_allclose(Tu, b_dir, rtol=1e-12, atol=1e-18)
+
+        # 3. Interior stencil coupling strength matches expected effective diffusivity (phi * D_eff / dz)
+        expected_offdiag = -phi[0] * expected_d_eff / (z[1] - z[0])
+        assert ab_cons[0, 1] == pytest.approx(expected_offdiag, rel=1e-12), mode_label
+
+        # 4. get_flux matches exact effective diffusivity on a linear gradient (w=0)
+        c_grad = 2.0 + 3.0 * z
+        c_obj = data_container({"Fe2_total": c_grad})
+        mp_flux = data_container({
+            "phi": phi,
+            "w": 0.0,
+            "advection": 0.0,
+            "BT_solutes": bt_solutes,
+            "Fe2_total_dis_frac": f_dis,
+            "species_defs": {"Fe2_total": {"phase": "mixed", "basis": "porewater"}},
+        })
+        d_mol_obj = data_container({
+            "Fe2_total": D_mol,
+            "Fe2_total_diss_frac": 1.0,
+            "D_bio": d_bio_val,
+        })
+        flux = get_flux("Fe2_total", depth=0.10, c=c_obj, mp=mp_flux, z=z, D_mol=d_mol_obj)
+        assert flux == pytest.approx(-phi[0] * expected_d_eff * 3.0, rel=1e-3), mode_label

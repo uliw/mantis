@@ -104,6 +104,7 @@ def test_model_carbonate_overrides_species_bc(tmp_path: Path):
     model.configure(
         w="0.2 cm/yr",
         phi=0.8,
+        temp=10.0,
         carbonate_equilibrium_chemistry={
             "pressure": 1,
             "salinity": 34,
@@ -242,6 +243,7 @@ def test_carbonate_configured_via_speciation_block(tmp_path: Path):
     model.configure(
         w="0.14 cm/yr",
         phi=0.8,
+        temp=5.0,
     )
     model.setup()
 

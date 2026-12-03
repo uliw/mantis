@@ -56,6 +56,9 @@ def test_diagenetic_model_setup(tmp_path, monkeypatch):
         grid_setup=[["0 cm", "10 cm", "1 mm", "5 mm"]],
         t_end="1 day",
         phi=0.8,
+        temp=10.0,
+        salinity=35.0,
+        pressure=1.013,
         bioirrigation={"BI0": 0.0, "depth": "0 cm"},
     )
     mp, c, k, species_transport, z, D_mol, rxn_fn = model.setup()
@@ -319,6 +322,9 @@ def test_all_species_exported_and_saved(tmp_path, monkeypatch):
         grid_setup=[["0 cm", "10 cm", "1 mm", "5 mm"]],
         t_end="1 day",
         phi=0.8,
+        temp=5.0,
+        salinity=35.0,
+        pressure=50.0,
         bioturbation={"BT0": "10 cm^2/year", "profile": "exponential", "attenuation": "3 cm"},
     )
     mp, c, k, species_transport, z, D_mol, rxn_fn = model.setup()
@@ -391,7 +397,13 @@ def test_coupled_speciation_auto_numerical_jacobian(tmp_path):
         constants=EXP_DIR / "kinetic_constants_fast.py",
         equations=eq_file,
     )
-    model.configure(enable_iron_speciation=True, beta_FeHS=251.2)
+    model.configure(
+        temp=10.0,
+        salinity=35.0,
+        pressure=1.013,
+        enable_iron_speciation=True,
+        beta_FeHS=251.2,
+    )
     model.setup()
     assert model.p_dict["use_numerical_jacobian"] is True
     assert model.mp.use_numerical_jacobian is True
@@ -404,7 +416,14 @@ def test_coupled_speciation_auto_numerical_jacobian(tmp_path):
         constants=EXP_DIR / "kinetic_constants_fast.py",
         equations=eq_file,
     )
-    model2.configure(enable_iron_speciation=True, beta_FeHS=251.2, use_numerical_jacobian=False)
+    model2.configure(
+        temp=10.0,
+        salinity=35.0,
+        pressure=1.013,
+        enable_iron_speciation=True,
+        beta_FeHS=251.2,
+        use_numerical_jacobian=False,
+    )
     model2.setup()
     assert model2.p_dict["use_numerical_jacobian"] is False
     assert getattr(model2.mp, "use_numerical_jacobian", False) is False
@@ -420,6 +439,7 @@ def test_uncoupled_fixed_ph_selects_analytical_jacobian(tmp_path):
         constants=EXP_DIR / "kinetic_constants_fast.py",
         equations=eq_file,
     )
+    model.configure(temp=10.0, salinity=35.0, pressure=1.013)
     # Default Velde 2016 has fixed pH, constant Fe2 partition -> uncoupled
     model.setup()
     assert model.p_dict["use_numerical_jacobian"] is False
@@ -440,6 +460,7 @@ def test_missing_ph_warning_only_when_reactions_require_ph(tmp_path, capsys):
             equations=eq_file,
         )
         # Should set up cleanly without error even though pH is not defined
+        model_no_ph.configure(temp=10.0, salinity=35.0, pressure=1.013)
         model_no_ph.setup()
         assert model_no_ph.mp.pH is None
 
@@ -486,6 +507,7 @@ def test_missing_ph_warning_only_when_reactions_require_ph(tmp_path, capsys):
         constants=tmp_constants,
         equations=tmp_path / "eq.py",
     )
+    model_needs_ph.configure(temp=10.0, salinity=35.0, pressure=1.013)
     with pytest.raises(SystemExit) as exc_info:
         model_needs_ph.setup()
     assert exc_info.value.code == 1
@@ -520,6 +542,9 @@ def test_purely_diffusive_model_reactions_none(tmp_path, monkeypatch):
         grid_setup=[["0 cm", "20 cm", "2 mm", "2 mm"]],
         t_end="2 days",
         dt_max="1 day",
+        temp=10.0,
+        salinity=0.0,
+        pressure=1.0,
         phi=0.8,
     )
     res = model.run()
@@ -561,6 +586,9 @@ def test_purely_diffusive_model_empty_reactions_list(tmp_path, monkeypatch):
         grid_setup=[["0 cm", "5 cm", "1 mm", "1 mm"]],
         t_end="1 day",
         dt_max="1 day",
+        temp=10.0,
+        salinity=0.0,
+        pressure=1.0,
         phi=0.8,
     )
     res = model.run()
@@ -644,11 +672,13 @@ def test_diagenetic_model_scalar_and_depth_linear_temp(tmp_path):
     m_scalar.configure(
         grid_setup=[["0 m", "1 m", "0.01 m", "0.1 m"]],
         temp=10.0,
+        salinity=0.0,
+        pressure=1.0,
         phi=0.8,
     )
     mp_s, _c, _k, _sp, _z, d_mol_s, _fn = m_scalar.setup()
-    expected_d_const = diff_coeff(10.0, 5.0, 0.2, 0.8)
-    assert np.allclose(d_mol_s.Tracer, expected_d_const, rtol=1e-12)
+    expected_d_const = diff_coeff(10.0, 5.0, 0.2, 0.8, S=0.0, P=mp_s.pressure_profile)
+    assert np.allclose(d_mol_s.Tracer, expected_d_const, rtol=1e-12, atol=0.0)
 
     # 2. [T_top, T_bot] on a stretched non-uniform grid: must vary linearly in physical depth z
     m_grad = DiageneticModel(
@@ -661,12 +691,14 @@ def test_diagenetic_model_scalar_and_depth_linear_temp(tmp_path):
     m_grad.configure(
         grid_setup=[["0 m", "10 m", "0.01 m", "1.0 m"]],
         temp=[4.0, 19.0],
+        salinity=0.0,
+        pressure=1.0,
         phi=0.8,
     )
     mp_g, _c, _k, _sp, z_g, d_mol_g, _fn = m_grad.setup()
     expected_t_z = 4.0 + 15.0 * (z_g / float(mp_g.max_depth))
-    expected_d_z = diff_coeff(expected_t_z, 5.0, 0.2, 0.8)
-    assert np.allclose(d_mol_g.Tracer, expected_d_z, rtol=1e-12)
+    expected_d_z = diff_coeff(expected_t_z, 5.0, 0.2, 0.8, S=0.0, P=mp_g.pressure_profile)
+    assert np.allclose(d_mol_g.Tracer, expected_d_z, rtol=1e-12, atol=0.0)
 
 
 def test_diagenetic_model_warranty_mentions_mantis(capsys):
