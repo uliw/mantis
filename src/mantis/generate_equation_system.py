@@ -1252,9 +1252,17 @@ class EquationSystemGenerator:
             lines.append(f'    _inh_{i_name} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
             coeff_expr += f' * _inh_{i_name}'
 
+        if rxn_order == 0:
+            lines.extend([
+                f'    rate_master = {coeff_expr}',
+                f'    coeff_master = rate_master / np.maximum(getattr(c, "{master_parent}"), 1e-30)',
+            ])
+        else:
+            lines.extend([
+                f'    coeff_master = {coeff_expr}',
+                f'    rate_master = coeff_master * getattr(c, "{master_parent}")',
+            ])
         lines.extend([
-            f'    coeff_master = {coeff_expr}',
-            f'    rate_master = coeff_master * getattr(c, "{master_parent}")',
             '    add_coupled_reaction(',
             '        CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
             f'        master_species={{"{master_parent}": {master_coeff}}},',
@@ -1299,6 +1307,8 @@ class EquationSystemGenerator:
                     iso_coeff_expr += f' * _lim_{l_name}'
                 for i_name in (r.get("inhibitors") or []):
                     iso_coeff_expr += f' * _inh_{i_name}'
+                if rxn_order == 0:
+                    iso_coeff_expr = f'({iso_coeff_expr}) / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
 
                 iso_frac = r.get("isotope_fractionation")
                 # Only apply fractionation if fractionation keys match species in this isotope group
