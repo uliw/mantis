@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.10.0] - 2026-12-03
+
+### Added
+
+- **Seawater Viscosity & Built-in O2 Diffusivity (`diff_lib.py`)**:
+  - Added `seawater_viscosity(T, S, P)` (Kestin et al., 1981 / Boudreau, 1997) and built-in `boudreau_o2(T, phi, S, P)`.
+- **Solute Bioturbation Toggle (`model.py`, `diff_lib.py`, `monolithic_solver.py`)**:
+  - Added `"solutes"` option (default `True`) to `bioturbation` configuration to optionally restrict biodiffusion to solid and sorbed phases.
+
+### Changed
+
+- **Required Environmental Parameters (Breaking Change) (`model.py`, `diff_lib.py`)**:
+  - `DiageneticModel` now requires explicit `temp`, `salinity`, and `pressure` configuration via `model.configure()` (with `salinity` and `pressure` also accepted inside `speciation['carbonate_system']`), supporting pressure units (`bar`, `atm`, `dbar`, `MPa`) and computing hydrostatic pressure profiles `P(z)` for all models.
+  - Standalone `diff_lib` functions now default to freshwater surface conditions (`S=0.0`, `P=1.0 bar`).
+- **Viscosity-Corrected Diffusivity (`diff_lib.py`, `model.py`)**:
+  - Updated `diff_coeff()` to accept `S` and `P` and apply Stokes–Einstein viscosity scaling (`mu(T, 0, 1.0) / mu(T, S, P)`); `DiageneticModel` passes salinity and hydrostatic pressure profiles automatically to diffusion functions.
+- **Examples & Tutorials**:
+  - Updated bundled examples and tutorials for explicit `salinity`/`pressure` configuration, and aligned the Van de Velde et al. (2016) benchmarks with the original model parameters.
+
+### Fixed
+
+- **DBL & Mixed-Phase SWI Transport (`monolithic_solver.py`)**:
+  - Excluded bioturbation (`D_bio`) from free-water diffusive boundary layer (DBL) transport and prevented sorbed/solid phases in mixed species from diffusing across the sediment-water interface into overlying bottom water.
+
 ## [0.9.4] - 2026-12-02
 
 ### Added
