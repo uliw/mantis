@@ -238,6 +238,7 @@ def build_native_1d_transport_stencil(
     solid_scheme: str = "powerlaw",
     mp: Any | None = None,
     f_dis: Any | None = None,
+    D_mol_cell: Any | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Constructs the exact 1D tridiagonal finite-volume transport stencil in pure NumPy.
 
@@ -322,10 +323,20 @@ def build_native_1d_transport_stencil(
             )
             if delta_val > 0.0:
                 # Stagnant Diffusive Boundary Layer (DBL) of thickness delta_val (m)
-                # In free water overlying sediment, tortuosity is 1.0.
+                # In free water overlying sediment, tortuosity is 1.0 and bioturbation is absent.
                 # Boudreau (1996) tortuosity factor: theta^2 = 1 - ln(phi^2)
                 theta2 = max(1.0 - np.log(max(phi_top, 1e-4) ** 2), 1.0)
-                d_free_0 = d_cell_0 * theta2
+                if D_mol_cell is not None:
+                    d_mol_arr = np.asarray(
+                        getattr(D_mol_cell, "value", D_mol_cell), dtype=np.float64
+                    )
+                    d_mol_0 = max(
+                        float(d_mol_arr[0]) if d_mol_arr.ndim > 0 else float(d_mol_arr),
+                        1e-30,
+                    )
+                else:
+                    d_mol_0 = d_cell_0
+                d_free_0 = d_mol_0 * theta2
                 # Combined series resistance across sediment half-cell and DBL:
                 # 1 / D_top = r_sed + r_dbl = (d_top / (phi * D_sed)) + (delta / D_free)
                 r_sed = d_top / (phi_top * d_cell_0)
@@ -422,11 +433,13 @@ def _phase_boundary_weights(
     dz_b: float,
     delta_dbl: float = 0.0,
     is_outflow_right: bool = False,
+    D_mol_b: float | None = None,
 ) -> tuple[float, float]:
     """Compute boundary face weights (diag_weight, rhs_weight) for a single mobile phase."""
     if delta_dbl > 0.0 and D_b > 1e-30:
+        d_free_base = D_b if D_mol_b is None else max(float(D_mol_b), 1e-30)
         theta2 = max(1.0 - np.log(max(phi_b, 1e-4) ** 2), 1.0)
-        D_cond = 1.0 / (dz_b / (phi_b * D_b) + delta_dbl / (D_b * theta2))
+        D_cond = 1.0 / (dz_b / (phi_b * D_b) + delta_dbl / (d_free_base * theta2))
     else:
         D_cond = (phi_b * D_b) / dz_b
     F_b = phi_b * w_b
@@ -480,11 +493,13 @@ def build_two_phase_mixed_stencil(
 
     D_mol_arr = np.maximum(_to_arr(D_mol_raw), 0.0)
     D_bio_arr = np.maximum(_to_arr(D_bio), 0.0)
+    bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
+    D_liq_arr = D_mol_arr + D_bio_arr if bt_solutes else D_mol_arr
     w_pw_arr = _to_arr(w_pw)
     w_sol_arr = _to_arr(w_solid)
 
     d_centers = z[1:] - z[:-1]
-    aE_liq, aW_liq = _phase_face_weights(eff_phi_arr, D_mol_arr, w_pw_arr, d_centers, scheme="powerlaw")
+    aE_liq, aW_liq = _phase_face_weights(eff_phi_arr, D_liq_arr, w_pw_arr, d_centers, scheme="powerlaw")
     sorb_scheme = "upwind" if (solid_scheme == "upwind" and not is_dissolved) else "powerlaw"
     aE_sorb, aW_sorb = _phase_face_weights(eff_phi_arr, D_bio_arr, w_sol_arr, d_centers, scheme=sorb_scheme)
 
@@ -521,17 +536,24 @@ def build_two_phase_mixed_stencil(
             else 0.0
         )
         d_in_l, r_in_l = _phase_boundary_weights(
-            phi_top, float(D_mol_arr[0]), float(w_pw_arr[0]), d_top, delta_dbl=delta_val
+            phi_top,
+            float(D_liq_arr[0]),
+            float(w_pw_arr[0]),
+            d_top,
+            delta_dbl=delta_val,
+            D_mol_b=float(D_mol_arr[0]),
         )
+        # Solid/sorbed particles cannot diffuse across the SWI into overlying bottom water via D_bio;
+        # retain advective burial inflow (w_sol) while setting top solid diffusive conductance to 0.
         d_in_s, r_in_s = _phase_boundary_weights(
-            phi_top, float(D_bio_arr[0]), float(w_sol_arr[0]), d_top
+            phi_top, 0.0, float(w_sol_arr[0]), d_top
         )
         ab[1, 0] += d_in_l * f_arr[0] + d_in_s * f_sorb[0]
         b_transport[0] += (r_in_l * f_arr[0] + r_in_s * f_sorb[0]) * top_val
     elif bc_type in ("Robin", "particulate"):
         b_transport[0] += top_val
     elif bc_type == "Neumann":
-        b_transport[0] -= phi_top * (f_arr[0] * D_mol_arr[0] + f_sorb[0] * D_bio_arr[0]) * top_val
+        b_transport[0] -= phi_top * (f_arr[0] * D_liq_arr[0] + f_sorb[0] * D_bio_arr[0]) * top_val
 
     # Right boundary (z = L)
     bot_type = bc_props.get("bot_type", "Neumann")
@@ -539,12 +561,17 @@ def build_two_phase_mixed_stencil(
     if bot_type == "Neumann":
         ab[1, -1] += eff_phi_arr[-1] * (f_arr[-1] * w_pw_arr[-1] + f_sorb[-1] * w_sol_arr[-1])
         if bot_val != 0.0:
-            b_transport[-1] -= eff_phi_arr[-1] * (f_arr[-1] * D_mol_arr[-1] + f_sorb[-1] * D_bio_arr[-1]) * bot_val
+            b_transport[-1] -= eff_phi_arr[-1] * (f_arr[-1] * D_liq_arr[-1] + f_sorb[-1] * D_bio_arr[-1]) * bot_val
     elif bot_type == "Dirichlet":
         d_bot = (z[-1] - z[-2]) / 2.0
         phi_bot = eff_phi_arr[-1]
         d_out_l, r_out_l = _phase_boundary_weights(
-            phi_bot, float(D_mol_arr[-1]), float(w_pw_arr[-1]), d_bot, is_outflow_right=True
+            phi_bot,
+            float(D_liq_arr[-1]),
+            float(w_pw_arr[-1]),
+            d_bot,
+            is_outflow_right=True,
+            D_mol_b=float(D_mol_arr[-1]),
         )
         d_out_s, r_out_s = _phase_boundary_weights(
             phi_bot, float(D_bio_arr[-1]), float(w_sol_arr[-1]), d_bot, is_outflow_right=True
@@ -795,10 +822,14 @@ class MonolithicNewtonSystem:
                     "is_dynamic": is_dyn,
                 }
             else:
+                bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
+                D_mol_val = getattr(D_mol, name, 0.0) if D_mol is not None else 0.0
                 if D_eff is None:
-                    D_mol_val = getattr(D_mol, name, 0.0) if D_mol is not None else 0.0
                     D_bio_val = getattr(D_mol, "D_bio", 0.0) if D_mol is not None else 0.0
-                    D_eff = np.maximum(D_mol_val + D_bio_val, 1e-20)
+                    if is_diss:
+                        D_eff = np.maximum(D_mol_val + (D_bio_val if bt_solutes else 0.0), 1e-20)
+                    else:
+                        D_eff = np.maximum(D_bio_val, 1e-20)
                 if is_diss:
                     w_val = w_val - getattr(mp, "advection", 0.0)
                 else:
@@ -817,6 +848,11 @@ class MonolithicNewtonSystem:
                     solid_scheme=solid_scheme,
                     mp=mp,
                     f_dis=None,
+                    D_mol_cell=(
+                        D_mol_val
+                        if (is_diss and D_mol is not None and hasattr(D_mol, name))
+                        else None
+                    ),
                 )
 
             # ab has shape (3, N):
