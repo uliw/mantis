@@ -71,7 +71,9 @@ if __name__ == "__main__":
         ],
         t_end="2 kyr", # max run time 
         dt_max="1 year", # max dt 
-        temp=[10.0, 10.1], # temperature field 
+        temp=[10.0, 10.1], # temperature field (required)
+        salinity=35.0, # bottom-water salinity in PSU (required; 0.0 for freshwater)
+        pressure=1.013, # SWI total pressure in bar (required)
         w="0.2 cm/yr", # sedimentation rate 
         phi=0.8, # porosity 
     )
@@ -96,7 +98,7 @@ if __name__ == "__main__":
 - a word on grid resolution and its effect on dt and the accuracy of results along steep reaction fronts 
 
 *** Defining the species that participate in the model 
-The species file contains all the information we need to know about a species. This includes the type (solid, liquid, or mixed), diffusion coefficients, boundary conditions, the chemical formula, as well as a field that decides whether a species is part of the transport reactions. Most dissolved species use the built-in ~diff_coeff~ function with the ~m0, m1~ parameters listed in Table 4.6 of Boudreau (1997), automatically applying seawater viscosity scaling (from ~seawater_viscosity~ at the configured ~salinity~ and hydrostatic ~pressure~ profile, defaulting to $35.0\text{ PSU}$ and $1.01\text{ bar}$ at the SWI; set ~salinity=0.0~ for freshwater) and the tortuosity factor $1 - \ln(\phi^2)$. For dissolved $\text{O}_2$, MANTIS also provides the viscosity-corrected built-in ~boudreau_o2~ function (~"diff_coeff_function": "boudreau_o2"~). Note that diffusion coefficients are only needed for species that are part of the reaction-transport matrix (i.e., where include = True). As before, all properties are defined in a dictionary. Unless a lower boundary condition is specified, it defaults to a zero gradient Neumann condition. The ~prefill~ parameter determines if the initial species concentration across the modeling domain is set to the upper boundary condition or to zero. Note that "CO2" and "H2O" need to be present, even though they do not appear in the model directly.
+The species file contains all the information we need to know about a species. This includes the type (solid, liquid, or mixed), diffusion coefficients, boundary conditions, the chemical formula, as well as a field that decides whether a species is part of the transport reactions. Most dissolved species use the built-in ~diff_coeff~ function with the ~m0, m1~ parameters listed in Table 4.6 of Boudreau (1997), automatically applying seawater viscosity scaling (from ~seawater_viscosity~ at the configured ~salinity~ and hydrostatic ~pressure~ profile) and the tortuosity factor $1 - \ln(\phi^2)$. Note that ~temp~, ~salinity~, and ~pressure~ must be explicitly configured via ~model.configure(...)~ (while standalone calls to ~diff_coeff~ and ~boudreau_o2~ default to freshwater ~S=0.0~ PSU and ~P=1.0~ bar). For dissolved $\text{O}_2$, MANTIS also provides the viscosity-corrected built-in ~boudreau_o2~ function (~"diff_coeff_function": "boudreau_o2"~). Note that diffusion coefficients are only needed for species that are part of the reaction-transport matrix (i.e., where include = True). As before, all properties are defined in a dictionary. Unless a lower boundary condition is specified, it defaults to a zero gradient Neumann condition. The ~prefill~ parameter determines if the initial species concentration across the modeling domain is set to the upper boundary condition or to zero. Note that "CO2" and "H2O" need to be present, even though they do not appear in the model directly.
 #+BEGIN_SRC jupyter-python
 
 species = {

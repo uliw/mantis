@@ -55,6 +55,9 @@ For `bioirrigation`, MANTIS always uses the exponential profile above, parameter
 
 ```jupyter-python
 model.configure(
+    temp=[10.0, 10.1],
+    salinity=35.0,
+    pressure=1.013,
     # Default sigmoidal bioturbation profile (mixed layer + smooth transition):
     bioturbation={
         "BT0": "4 cm^2/year",
