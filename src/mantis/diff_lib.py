@@ -267,16 +267,107 @@ class VariableArray(ArrayProxy):
         pass
 
 
-def diff_coeff(T, m0, m1, phi):
-    """Calculate the diffusion coeefficien in m^2/s.
+DEFAULT_SALINITY = 35.0
+DEFAULT_PRESSURE_BAR = 1.01
 
-    T: temperature in C
-    phi: porosity in percent
-    m0, m1: parameter as from table X in Boudreau 1996
+
+def seawater_viscosity(T, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
+    """Calculate dynamic viscosity of seawater in cP (mPa*s).
+
+    Implements the empirical polynomial of Kestin et al. (1981) / Boudreau (1997,
+    Eq. 4.18), matching R ``marelac::viscosity`` and ``SedTrace.jl``.
+
+    Parameters
+    ----------
+    T : float or array-like
+        Temperature in degrees Celsius.
+    S : float or array-like, optional
+        Practical salinity in PSU (default: 35.0).
+    P : float or array-like, optional
+        Total pressure in bar (default: 1.01).
+
+    Returns
+    -------
+    float or np.ndarray
+        Dynamic viscosity in cP (1e-2 g cm^-1 s^-1 = mPa*s).
     """
-    # If phi is a FiPy CellVariable, use its .value for numpy math
+    T_val = getattr(T, "value", T)
+    S_val = getattr(S, "value", S)
+    P_val = getattr(P, "value", P)
+    return (
+        1.7910
+        - T_val * (6.144e-02 - T_val * (1.4510e-03 - T_val * 1.6826e-05))
+        - 1.5290e-04 * P_val
+        + 8.3885e-08 * P_val * P_val
+        + 2.4727e-03 * S_val
+        + (6.0574e-06 * P_val - 2.6760e-09 * P_val * P_val) * T_val
+        + (T_val * (4.8429e-05 - T_val * (4.7172e-06 - T_val * 7.5986e-08))) * S_val
+    )
+
+
+def diff_coeff(T, m0, m1, phi, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
+    """Calculate sediment molecular diffusion coefficient in m^2/s.
+
+    Computes the infinite-dilution pure-water diffusivity from Boudreau (1997,
+    Table 4.6), scales by the Stokes-Einstein seawater viscosity ratio
+    ``mu(T, 0, P_atm) / mu(T, S, P)``, and divides by the tortuosity factor
+    ``1 - ln(phi^2)``.
+
+    Parameters
+    ----------
+    T : float or array-like
+        Temperature in degrees Celsius.
+    m0, m1 : float
+        Linear temperature regression parameters from Boudreau (1997, Table 4.6).
+    phi : float, array-like, or CellVariable
+        Sediment porosity fraction in (0, 1).
+    S : float or array-like, optional
+        Practical salinity in PSU (default: 35.0). Set ``S=0.0`` for freshwater.
+    P : float or array-like, optional
+        Total pressure in bar (default: 1.01).
+
+    Returns
+    -------
+    float or np.ndarray
+        Sediment molecular diffusion coefficient in m^2/s.
+    """
+    T_val = getattr(T, "value", T)
     phi_val = getattr(phi, "value", phi)
-    return (m0 + m1 * T) * 1e-10 / (1 - np.log(phi_val**2))
+    mu_pw = seawater_viscosity(T_val, S=0.0, P=DEFAULT_PRESSURE_BAR)
+    mu_sw = seawater_viscosity(T_val, S=S, P=P)
+    return (m0 + m1 * T_val) * 1e-10 * (mu_pw / mu_sw) / (1.0 - np.log(phi_val**2))
+
+
+def boudreau_o2(T, phi, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
+    """Calculate temperature-, viscosity-, and porosity-corrected O2 diffusivity in m^2/s.
+
+    Implements Boudreau (1997, Ch. 4):
+    ``D_O2 = (0.2604 + 0.006383 * (T + 273.15) / mu(T, S, P)) * 1e-9 / (1 - ln(phi^2))``.
+
+    Parameters
+    ----------
+    T : float or array-like
+        Temperature in degrees Celsius.
+    phi : float, array-like, or CellVariable
+        Sediment porosity fraction in (0, 1).
+    S : float or array-like, optional
+        Practical salinity in PSU (default: 35.0).
+    P : float or array-like, optional
+        Total pressure in bar (default: 1.01).
+
+    Returns
+    -------
+    float or np.ndarray
+        Sediment molecular diffusion coefficient of dissolved O2 in m^2/s.
+    """
+    T_val = getattr(T, "value", T)
+    phi_val = getattr(phi, "value", phi)
+    mu_sw = seawater_viscosity(T_val, S=S, P=P)
+    return (
+        (0.2604 + 0.006383 * (T_val + 273.15) / mu_sw)
+        * 1e-9
+        / (1.0 - np.log(phi_val**2))
+    )
 
 
 def get_delta(c, li, r, threshold: float | np.ndarray | None = 1e-6):
@@ -709,6 +800,8 @@ def get_flux(
     if D_bio_arr.ndim == 0:
         D_bio_arr = np.full(N, float(D_bio_arr), dtype=np.float64)
 
+    bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
+
     if sp_phase == "mixed":
         assert f_dis_arr is not None
         d_diss_stored: float | np.ndarray = 1.0
@@ -747,14 +840,15 @@ def get_flux(
                     d_cliq_dz[0] = f0 * top_g
                     d_csorb_dz[0] = (1.0 - f0) * top_g
 
+        D_liq_arr = D_mol_raw_arr + D_bio_arr if bt_solutes else D_mol_raw_arr
         flux_profile = eff_phi_arr * w_eff * c_arr - eff_phi_arr * (
-            D_mol_raw_arr * d_cliq_dz + D_bio_arr * d_csorb_dz
+            D_liq_arr * d_cliq_dz + D_bio_arr * d_csorb_dz
         )
     else:
         if is_solid:
             D_eff_arr = np.maximum(D_bio_arr, 0.0)
         else:
-            D_eff_arr = np.maximum(D_mol_arr + D_bio_arr, 0.0)
+            D_eff_arr = np.maximum(D_mol_arr + (D_bio_arr if bt_solutes else 0.0), 0.0)
 
         # 8. Compute concentration gradient dC/dz
         if N == 1:
@@ -1563,6 +1657,8 @@ def check_peclet_numbers(mesh, mp, D_mol, species_list, bc_map):
     # For a 1D mesh, mesh.dx is an array of cell lengths
     dx = mesh.dx
 
+    bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
+
     for species in species_list:
         props = bc_map.get(species)
         if not isinstance(props, dict):
@@ -1573,10 +1669,11 @@ def check_peclet_numbers(mesh, mp, D_mol, species_list, bc_map):
             vel = mp.w - getattr(mp, "advection", 0.0)
 
             # 2. Determine Diffusion
-            # For solids, D_mol is usually 0, so D is just D_bio
-            d_val = np.asarray(getattr(D_mol, species, 0.0), dtype=np.float64) + np.asarray(
-                getattr(D_mol, "D_bio", 0.0), dtype=np.float64
-            )
+            d_mol_arr = np.asarray(getattr(D_mol, species, 0.0), dtype=np.float64)
+            if bt_solutes:
+                d_val = d_mol_arr + np.asarray(getattr(D_mol, "D_bio", 0.0), dtype=np.float64)
+            else:
+                d_val = d_mol_arr
 
             # 3. Calculate Pe for every cell
             # We use a small epsilon to avoid division by zero
