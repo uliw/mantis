@@ -391,26 +391,66 @@ def pack_block_tridiagonal_dgbsv_from_jacobian(
                 ab_f[2 * S + r - c, col] = val
 
 
+@nb.njit
+def pack_block_tridiagonal_dgbsv_full(
+    A_full: np.ndarray,
+    B_full: np.ndarray,
+    C_full: np.ndarray,
+    ab_f: np.ndarray,
+) -> None:
+    """Pack dense ``(N, S, S)`` block-tridiagonal matrices into LAPACK ``dgbsv`` band storage.
+
+    Uses bandwidth ``bw = 2 * S - 1`` so off-diagonal inter-species couplings in
+    spatial neighbor blocks ``A_full`` and ``C_full`` are represented exactly.
+    """
+    N, S, _ = B_full.shape
+    bw = 2 * S - 1
+    ab_f[:, :] = 0.0
+    for i in range(N):
+        base = i * S
+        for c in range(S):
+            col_b = base + c
+            for r in range(S):
+                ab_f[2 * bw + r - c, col_b] = B_full[i, r, c]
+        if i > 0:
+            base_a = (i - 1) * S
+            for c in range(S):
+                col_a = base_a + c
+                for r in range(S):
+                    ab_f[2 * bw + S + r - c, col_a] = A_full[i, r, c]
+        if i < N - 1:
+            base_c = (i + 1) * S
+            for c in range(S):
+                col_c = base_c + c
+                for r in range(S):
+                    ab_f[2 * bw - S + r - c, col_c] = C_full[i, r, c]
+
+
 def solve_dgbsv_banded(
     S: int,
     ab_f: np.ndarray,
     D: np.ndarray,
     out: np.ndarray,
+    bw: int | None = None,
 ) -> None:
     """Solve a packed banded block-tridiagonal system in-place via LAPACK ``dgbsv``.
 
     Parameters
     ----------
     S : int
-        Number of coupled chemical species (lower and upper bandwidth ``kl = ku = S``).
-    ab_f : ndarray, shape (3 * S + 1, N * S)
+        Number of coupled chemical species.
+    ab_f : ndarray, shape (3 * bw + 1, N * S)
         Fortran-ordered LAPACK band matrix (overwritten in-place).
     D : ndarray, shape (N, S)
         Right-hand side vector.
     out : ndarray, shape (N, S)
         Output solution array (updated in-place).
+    bw : int or None, optional
+        Lower and upper band half-width (defaults to ``S``; use ``2 * S - 1`` for
+        dense inter-cell spatial coupling blocks).
     """
-    _, _, x, info = dgbsv(S, S, ab_f, D.ravel(), overwrite_ab=1, overwrite_b=0)
+    band_w = S if bw is None else bw
+    _, _, x, info = dgbsv(band_w, band_w, ab_f, D.ravel(), overwrite_ab=1, overwrite_b=0)
     if info > 0:
         raise np.linalg.LinAlgError(f"Singular banded Jacobian matrix in dgbsv (info={info})")
     if info < 0:
