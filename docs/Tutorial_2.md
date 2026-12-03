@@ -328,7 +328,53 @@ Further, we need to supply species definitions for TA, DIC, \ce{H+} as well as $
    },
 ```
 
-Note that any species that contributes to TA (e.g., \ce{HS-}) must define their effect on TA by setting `include_in_TA": 1.0` (see e.g., the species definition for H<sub>2</sub>S above). The Du 2023 SimpleFe model further shows how to then use pH to calculate dissolved iron speciation and sorption.
+Note that any weak-acid species that contributes to total alkalinity (e.g., \ce{HS-} or \ce{B(OH)4-}) must declare its stoichiometric effect by setting `"include_in_TA": 1.0` (or the appropriate valence/sign for polyprotic species). MANTIS solves the generalized multi-acid alkalinity equilibrium iteratively across all declared `include_in_TA` contributors. Note also that water self-ionization (\ce{H+} and \ce{OH-} via $K_w$) is currently omitted from the `TA` definition and speciation solver—this approximation is accurate across typical marine porewaters ($\text{pH} \approx 6\text{--}9$), though it can become relevant under strongly acidic ($\text{pH} < 5.5$) or strongly alkaline ($\text{pH} > 9.5$) conditions.
+
+
+### Species-Resolved Diffusive Fluxes
+
+Although MANTIS transports conserved totals (`DIC`, `TA`, `H2S_tot`, `TBOH4`) rather than separate PDEs for every individual aqueous species, by default (`species_resolved_diffusion=True` in `model.configure()`) it evaluates the diffusive flux of every speciated component as the stoichiometric sum of its individual equilibrium sub-species fluxes: $$ J_{\text{diff}, X} = -\phi \sum_j \alpha_{X, j}\,(D_j + D_b)\,\frac{\partial C_j}{\partial z} $$ This prevents fast-diffusing weak-acid ions such as \ce{HS-} or \ce{CO2} from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>\ce{HCO3-}</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, and `CO3` unless explicitly overridden in `species.py`. For any `acid_base` system (sulfide, borate, phosphate, etc.), you can attach an optional `"diffusion"` recipe directly inside each sub-species definition (alongside `"include_in_TA"` where applicable):
+
+```jupyter-python
+"sulfide_acid_base": {
+    "type": "acid_base",
+    "primary": "H2S_tot",
+    "constants": {"pKa1": 6.851},
+    "species": {
+        "HS": {
+            "phase": "liquid",
+            "fraction": "Ka1 / (Hplus + Ka1)",
+            "include_in_TA": 1.0,
+            "diffusion": {"m0": 10.4, "m1": 0.273},
+        },
+        "H2S": {
+            "phase": "liquid",
+            "fraction": "Hplus / (Hplus + Ka1)",
+            "diffusion": {"m0": 8.74, "m1": 0.417},
+        },
+    },
+},
+"borate_acid_base": {
+    "type": "acid_base",
+    "primary": "TBOH4",
+    "constants": {"pKB": 8.8160},
+    "species": {
+        "BOH4": {
+            "phase": "liquid",
+            "fraction": "KB / (Hplus + KB)",
+            "include_in_TA": 1.0,
+            "diffusion": {"m0": 5.04, "m1": 0.205},
+        },
+        "BOH3": {
+            "phase": "liquid",
+            "fraction": "Hplus / (Hplus + KB)",
+            "diffusion": {"m0": 5.60, "m1": 0.228},
+        },
+    },
+},
+```
+
+You can opt out and revert to legacy single-diffusivity lumped transport by passing `species_resolved_diffusion=False` to `model.configure()`. The Du 2023 `SimpleFe` model (`examples/SimpleFe/`) and `examples/Luff_and_Wallmann_2003/` show multi-acid `TA` coupling and iron speciation in practice.
 
 
 ## Adding CaCO<sub>3</sub> dissolution
@@ -403,4 +449,4 @@ This ensures that:
 -   The Jacobian and Newton solver correctly couple \ce{Ca^2+}, \ce{DIC}, and \ce{TA} without nonphysical cross-multiplication of reactant concentrations.
 -   Zero-order precipitation and first-order mineral dissolution remain numerically stable and physically accurate across both undersaturated and supersaturated regimes.
 
-A working example of a model with carbonate dissolution/precipitation reactions is in the examples folder (`examples/luff_2003`).
+A working example of a model with carbonate dissolution/precipitation reactions is in the examples folder (`examples/Luff_and_Wallmann_2003`).
