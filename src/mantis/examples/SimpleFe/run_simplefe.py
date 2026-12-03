@@ -16,6 +16,7 @@ General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
+
 """run_simplefe.py
 
 Replication of the SimpleFe Diagenetic Benchmark Model (Du 2023).
@@ -94,15 +95,14 @@ def main():
     # 2. Configure model parameters matching Du (2023) Table 6
     model.configure(
         # video_dt = "1 year",
-        grid_setup=[ # start, stop, start_dz, stop_dz
+        grid_setup=[  # start, stop, start_dz, stop_dz
             ["0 cm", "5 cm", "50 um", "2 mm"],
             ["5 cm", "50 cm", "2 mm", "2.4 cm"],
         ],
         t_end="2 kyr",
         dt_max="10 yr",
         temp=[5.0, 5.0],
-        w="0.1404 cm/yr",      # Deep burial velocity: w_inf = Fsed / rho_s / (1 - phi_bottom)
-
+        w="0.1404 cm/yr",  # Deep burial velocity: w_inf = Fsed / rho_s / (1 - phi_bottom)
         # Diffusive Boundary Layer (DBL): in Du (2023) Table 1 & Table 6, DBL delta = 0.05 cm
         # is only specified for SO4 (which has Robin BC with DBL in SedTrace).
         # TCO2, TH2S, and TFe have Dirichlet BCs at the sediment-water interface without DBL.
@@ -110,16 +110,20 @@ def main():
         phi={
             "top": 0.9,
             "bottom": 0.8,
-            "decay": "2 cm",   # Exponential decay: phi(z) = phi_bottom + (phi_top - phi_bottom) * exp(-z / decay)
+            "decay": "2 cm",  # Exponential decay: phi(z) = phi_bottom + (phi_top - phi_bottom) * exp(-z / decay)
             "half_depth": "1.3863 cm",  # Equivalent half-drop depth: z_half = decay * ln(2)
         },
         isotopes=False,
-
         # Bioturbation: Dbt(z) = 10 * exp(-z / 3 cm) cm^2/yr
         bioturbation={
             "BT0": "10 cm^2/year",
             "profile": "exponential",
             "attenuation": "3 cm",
+        },
+        bioirrigation={
+            "BI0": "10 /year",
+            "profile": "exponential",
+            "attenuation": "2 cm",
         },
     )
 

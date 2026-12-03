@@ -372,39 +372,55 @@ At initialization, MANTIS inspects the geochemical reaction network and speciati
 
 ### Handling Diffusion Coefficients
 
-For dissolved ions, molecular diffusion coefficients in sediment are calculated using the empirical linear temperature formulation from **Boudreau (1996)** corrected for tortuosity via Archie's law: $$ D_0(T) = (m_0 + m_1 \cdot T) \times 10^{-10} \quad [\text{m}^2/\text{s}] $$ $$ D_{\text{sed}} = \frac{D_0(T)}{1 - \ln(\phi^2)} $$
+For dissolved ions, molecular diffusion coefficients in sediment are calculated using the empirical linear temperature formulation from **Boudreau (1997, Table 4.6)** scaled by the seawater-to-pure-water dynamic viscosity ratio (Boudreau 1997, Eq. 4.18) and corrected for tortuosity via Boudreau's relation:
 
-For ions following this relationship, you simply set:
+$$D_0^{\text{pw}}(T) = (m_0 + m_1 \cdot T) \times 10^{-10} \quad [\text{m}^2/\text{s}]$$
+
+$$D_{\text{sed}}(T, S, P, \phi) = D_0^{\text{pw}}(T) \cdot \frac{\mu(T, 0, 1.01)}{\mu(T, S, P)} \cdot \frac{1}{1 - \ln(\phi^2)}$$
+
+By default, MANTIS uses marine bottom-water conditions (`salinity=35.0` PSU, `pressure=1.01` bar at the SWI, plus a depth-dependent hydrostatic pressure profile $P(z)$), which can be overridden in `model.configure(...)` (set `salinity=0.0` for freshwater). For ions following this relationship, simply set:
 
 ```python
 "diff_coeff_function": "diff_coeff",
-"diffusion": {"m0": 4.88, "m1": 0.232},
+"diffusion": {"m0": 4.99, "m1": 0.231},
 ```
 
+For dissolved $\text{O}_2$, MANTIS provides the viscosity- and tortuosity-corrected **`boudreau_o2`** function built directly into `mantis.diff_lib`:
 
-
-#### Custom Diffusion Functions (e.g., Dissolved Oxygen)
-
-Some species, such as dissolved $\text{O}_2$, require a non-standard formulation. You can declare your own custom diffusion function directly at the top of `species.py` and point to it by name:
+$$D_{\text{O}_2}(T, S, P, \phi) = \left(0.2604 + \frac{0.006383 \cdot (T + 273.15)}{\mu(T, S, P)}\right) \times 10^{-9} \cdot \frac{1}{1 - \ln(\phi^2)}$$
 
 ```python
-def boudreau_o2(T_profile, phi):
-    """Temperature and Archie porosity corrected O2 molecular diffusion."""
+"O2": {
+    "phase": "liquid",
+    "include": True,
+    "formula": "O2",
+    "diff_coeff_function": "boudreau_o2",
+    "bc_top": {"Dirichlet": 0.28},
+    "prefill": True,
+},
+```
+
+#### Custom Diffusion Functions
+
+If a species requires a custom non-standard diffusivity formulation, you can define your own function at the top of `species.py` (optionally accepting `S` / `salinity` and `P` / `pressure`, and using `seawater_viscosity`) and reference it by name:
+
+```python
+from mantis.diff_lib import seawater_viscosity
+
+def custom_gas_diff(T_profile, phi, S=35.0, P=1.01):
+    """Custom viscosity- and tortuosity-corrected gas diffusion coefficient."""
     phi_val = phi.value if hasattr(phi, "value") else phi
-    return (
-        (0.2604 + 0.006363 * (T_profile + 273.15))
-        * 1e-9
-        / (1.0 - np.log(phi_val**2))
-    )
+    mu_sw = seawater_viscosity(T_profile, S=S, P=P)
+    return (0.2604 + 0.006383 * (T_profile + 273.15) / mu_sw) * 1e-9 / (1.0 - np.log(phi_val**2))
 
 species = {
     "O2": {
         "phase": "liquid",
         "include": True,
         "formula": "O2",
-        "diff_coeff_function": "boudreau_o2",  # Calls the custom function defined above!
+        "diff_coeff_function": "custom_gas_diff",
         "diffusion": None,
-        "bc": {"top": 0.28, "type": "dissolved"}, # 280 uM typical bottom water O2
+        "bc_top": {"Dirichlet": 0.28},  # 280 uM typical bottom water O2
     },
     # ...
 }
@@ -749,6 +765,8 @@ if __name__ == "__main__":
         dt_min="1 second",             # Minimum timestep before solver gives up
         w="0.2 cm/yr",                 # Sediment accumulation / burial rate
         phi=0.8,                       # Porosity (80% porewater, 20% solids)
+        salinity=35.0,                 # Bottom-water salinity in PSU (default: 35.0; use 0.0 for freshwater)
+        pressure=1.01,                 # Total SWI pressure in bar (default: 1.01; accepts units like "50 bar")
         isotopes=True,                 # Enable 34S/32S isotope tracking
 
         # Macrofaunal bioturbation mixing (sediment surface down to 6 cm)
@@ -757,6 +775,7 @@ if __name__ == "__main__":
             "profile": "sigmoidal",    # "sigmoidal" (default) or "exponential"
             "depth": "6 cm",           # Mixed layer depth (for sigmoidal)
             "attenuation": "2 cm",     # Transition attenuation width
+            "solutes": True,           # Bulk interphase mixing (solids + porewater, default True)
         },
 
         # Porewater bio-irrigation (burrow flushing by worms/crustaceans)
@@ -792,7 +811,7 @@ if __name__ == "__main__":
 
 ### Bioturbation Mixing Profiles: Sigmoidal vs. Exponential
 
-Bioturbation represents the mechanical mixing of sediment particles (solids) by burrowing and deposit-feeding benthic macrofauna. MANTIS provides two standard formulations selectable via the `profile` parameter in the `bioturbation` dictionary:
+Bioturbation represents the mechanical mixing of bulk sediment—moving both solid sediment particles and interstitial porewater (Meysman et al., 2005)—by burrowing and deposit-feeding benthic macrofauna. By default (`"solutes": True`), MANTIS applies $D_b(z)$ to both solid phases and dissolved porewater solutes; set `"solutes": False` in the `bioturbation` dictionary if you want solid-only biodiffusion (for example, when matching `SedTrace` benchmarks). MANTIS provides two standard formulations selectable via the `profile` parameter in the `bioturbation` dictionary:
 
 #### 1. Sigmoidal Profile (`profile="sigmoidal"`, Default)
 Based on the formulation of van de Velde and Meysman (2016), this profile represents a distinctly mixed surface layer of thickness $z_{\text{mix}}$ (`depth`) underlain by a smooth transition zone of width $x_{\text{atten}}$ (`attenuation`):
@@ -807,6 +826,7 @@ $$D_b(z) = \frac{D_{b0}}{1 + \exp\left(\frac{z - z_{\text{mix}}}{0.25 \, x_{\tex
       "profile": "sigmoidal",    # Default
       "depth": "6 cm",           # Mixed layer thickness z_mix
       "attenuation": "2 cm",     # Transition zone width x_atten
+      "solutes": True,           # Default interphase mixing (False for solid-only)
   }
   ```
 
@@ -822,17 +842,18 @@ $$D_b(z) = D_{b0} \exp\left(-\frac{z}{x_{\text{atten}}}\right)$$
       "BT0": "10 cm^2/year",     # Surface bio-diffusivity Db0
       "profile": "exponential",
       "attenuation": "3 cm",     # e-folding attenuation depth scale (also accepts "decay")
+      "solutes": True,           # Default interphase mixing (False for solid-only)
   }
   ```
 
-Both formulations are automatically converted into SI units ($\text{m}^2/\text{s}$ and $\text{m}$) by Pint, and are coupled into the particulate transport stencils.
+Both formulations are automatically converted into SI units ($\text{m}^2/\text{s}$ and $\text{m}$) by Pint, and are coupled into the transport stencils (with solid-only opt-out via `"solutes": False`).
 
 
 ### Diffusive Boundary Layer (DBL) Setup
 
 In benthic environments, a thin, hydrodynamic boundary layer of stagnant or laminar water sits directly above the sediment-water interface ($z = 0$). This **Diffusive Boundary Layer (DBL)** has a characteristic thickness $\delta$ (typically $0.2 - 1.0\ \text{mm}$; in many benchmarks such as Du 2023, $\delta = 0.5\ \text{mm} = 0.05\ \text{cm}$).
 
-Within this viscous sublayer, turbulence from overlying bottom water currents is damped, meaning solute transport occurs solely via molecular diffusion through free water ($\phi = 1$, without tortuosity hindrance).
+Within this viscous sublayer, turbulence from overlying bottom water currents and benthic bioturbation are absent, meaning solute transport across the DBL occurs solely via molecular diffusion through free water ($\phi = 1$, without tortuosity hindrance or $D_{\text{bio}}$).
 
 #### 1. Why Model the DBL?
 - **Retention vs. Ventilation**: Without a DBL (i.e. pure Dirichlet $C(0) = C_{\mathrm{BW}}$), dissolved metabolic products (such as $\mathrm{Fe}^{2+}$ or $\mathrm{H_2S}$) are instantaneously flushed away into the well-mixed water column. With a DBL, solutes can build up slightly at the sediment-water interface, increasing interfacial concentration gradients and driving authigenic mineral precipitation (e.g., $\mathrm{FeS}$ or carbonate minerals).
@@ -841,12 +862,12 @@ Within this viscous sublayer, turbulence from overlying bottom water currents is
 #### 2. Physical & Mathematical Formulation in MANTIS
 MANTIS represents the DBL as an exact finite-volume series resistance between the center of the first sediment grid cell ($z_0$) and the overlying well-mixed bottom water ($z = -\delta$):
 
-$$\frac{1}{D_{\mathrm{top}}} = R_{\mathrm{sed}} + R_{\mathrm{DBL}} = \frac{z_0}{\phi_0 D_{\mathrm{sed}}} + \frac{\delta}{D_{\mathrm{free}}}$$
+$$\frac{1}{D_{\mathrm{top}}} = R_{\mathrm{sed}} + R_{\mathrm{DBL}} = \frac{z_0}{\phi_0 D_{\mathrm{sed, eff}}} + \frac{\delta}{D_{\mathrm{free}}}$$
 
-$$\implies D_{\mathrm{top}} = \frac{1}{\frac{z_0}{\phi_0 D_{\mathrm{sed}}} + \frac{\delta}{D_{\mathrm{free}}}}$$
+$$\implies D_{\mathrm{top}} = \frac{1}{\frac{z_0}{\phi_0 D_{\mathrm{sed, eff}}} + \frac{\delta}{D_{\mathrm{free}}}}$$
 
-- When $\delta = 0$, $R_{\mathrm{DBL}} = 0$, collapsing smoothly to the standard Dirichlet condition $D_{\mathrm{top}} = \frac{\phi_0 D_{\mathrm{sed}}}{z_0}$.
-- Free molecular diffusion $D_{\mathrm{free}}$ is related to the tortuous sediment porewater diffusion coefficient by Boudreau's relation: $D_{\mathrm{free}} = D_{\mathrm{sed}} \cdot (1 - \ln \phi_0^2)$.
+- When $\delta = 0$, $R_{\mathrm{DBL}} = 0$, collapsing smoothly to the standard Dirichlet condition $D_{\mathrm{top}} = \frac{\phi_0 D_{\mathrm{sed, eff}}}{z_0}$.
+- Free molecular diffusion $D_{\mathrm{free}}$ uses the molecular diffusivity only (never $D_{\text{bio}}$): $D_{\mathrm{free}} = D_{\mathrm{mol}} \cdot (1 - \ln \phi_0^2)$.
 
 #### 3. How to Configure the DBL in MANTIS
 You can activate and set the DBL thickness globally across all dissolved solutes in your driver script via `model.configure()`:

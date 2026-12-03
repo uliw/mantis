@@ -63,6 +63,7 @@ if __name__ == "__main__":
             "BT0": "4 cm^2/year",
             "depth": "7.6 cm",
             "attenuation": "2 cm",
+            "solutes": False,
         },
     )
 
