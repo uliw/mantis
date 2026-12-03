@@ -487,8 +487,8 @@ class DiageneticModel:
             "dt_tolerance": 1e-5,
 
             # Environmental & Transport defaults
-            "salinity": 35.0,
-            "pressure": 1.01,
+            "salinity": 0.0,
+            "pressure": 1.0,
             "BT_solutes": True,
 
             # Monolithic Newton Settings
@@ -660,11 +660,12 @@ class DiageneticModel:
             * ``dt_tolerance`` (float, default=1e-5): Error threshold controlling adaptive time step growth.
             * ``steady_state_tolerance`` (float, default=1e-5): Convergence threshold to declare steady-state.
 
-            **Transport Processes**
+            **Transport & Environment**
+            * ``temp`` (float or list, required): Sediment temperature in degrees Celsius (scalar or ``[T_top, T_bottom]``). Must be explicitly configured.
+            * ``salinity`` (float or str, required): Bottom-water salinity in PSU (e.g. ``35.0``, or ``0.0`` for freshwater; standalone ``diff_lib`` defaults to ``0.0``). Must be explicitly configured (either here or inside ``speciation['carbonate_system']``).
+            * ``pressure`` (float or str, required): Total pressure at the SWI in bar (accepts unit strings like ``'50 bar'``, ``'1 atm'``, ``'500 dbar'``; standalone ``diff_lib`` defaults to ``1.0``). Must be explicitly configured (either here or inside ``speciation['carbonate_system']``).
             * ``w`` (float or str, default=0.0): Sediment accumulation rate / burial velocity (e.g. ``'0.1 cm/yr'``).
             * ``diffusive_boundary_layer`` or ``dbl`` (float or str, default=0.0): Thickness of stagnant boundary layer above SWI.
-            * ``salinity`` (float, default=35.0): Bottom-water salinity in PSU (used for viscosity-corrected diffusion and carbonate equilibria; set ``0.0`` for freshwater).
-            * ``pressure`` (float or str, default=1.01): Total pressure at the SWI in bar (accepts unit strings like ``'50 bar'``, ``'1 atm'``, ``'500 dbar'``).
             * ``bioturbation`` (dict): Bulk biodiffusion parameterization, e.g. ``{'BT0': '4 cm^2/yr', 'depth': '10 cm', 'profile': 'exponential', 'solutes': True}``. Set ``'solutes': False`` to apply biodiffusion exclusively to solid/sorbed phases.
             * ``bioirrigation`` (dict): Solute flushing parameterization, e.g. ``{'BI0': '2 /yr', 'depth': '5 cm', 'profile': 'exponential'}``.
 
@@ -1264,14 +1265,14 @@ class DiageneticModel:
             else:
                 sal_val = float(raw_sal)
         else:
-            sal_val = float(self.p_dict.get("salinity", 35.0))
+            sal_val = float(self.p_dict.get("salinity", 0.0))
 
         if "pressure" in self._user_configured_keys and self.p_dict.get("pressure") is not None:
             p0_bar = float(self.p_dict["pressure"])
         elif is_carbonate and isinstance(carb_cfg, dict) and carb_cfg.get("pressure") is not None:
             p0_bar = float(self._convert_value(carb_cfg["pressure"], param_name="pressure"))
         else:
-            p0_bar = float(self.p_dict.get("pressure", 1.01))
+            p0_bar = float(self.p_dict.get("pressure", 1.0))
 
         return sal_val, p0_bar
 
@@ -1288,8 +1289,6 @@ class DiageneticModel:
             ]
 
         # Fallback defaults for environmental and transport parameters
-        if not hasattr(self.mp, "temp"):
-            self.mp.temp = [10.0, 10.1]
         if not hasattr(self.mp, "w"):
             self.mp.w = self.Q_("0.2 cm/yr").to("m/s").magnitude
         if not hasattr(self.mp, "advection"):
@@ -1356,6 +1355,31 @@ class DiageneticModel:
 
         is_carbonate = carb_cfg is not None
         self.mp.is_carbonate = is_carbonate
+
+        # Require explicit temperature, salinity, and pressure configuration
+        missing_env = []
+        if not ("temp" in self._user_configured_keys and self.p_dict.get("temp") is not None):
+            missing_env.append("temp")
+        has_sal = ("salinity" in self._user_configured_keys and self.p_dict.get("salinity") is not None) or (
+            is_carbonate and isinstance(carb_cfg, dict) and carb_cfg.get("salinity") is not None
+        )
+        if not has_sal:
+            missing_env.append("salinity")
+        has_pres = ("pressure" in self._user_configured_keys and self.p_dict.get("pressure") is not None) or (
+            is_carbonate and isinstance(carb_cfg, dict) and carb_cfg.get("pressure") is not None
+        )
+        if not has_pres:
+            missing_env.append("pressure")
+        if missing_env:
+            missing_str = ", ".join(f"'{k}'" for k in missing_env)
+            print(
+                f"\n[MANTIS ERROR] Missing required environmental parameter(s): {missing_str}.\n"
+                "Please set 'temp', 'salinity', and 'pressure' explicitly via "
+                "model.configure(temp=..., salinity=..., pressure=...) "
+                "(or provide 'salinity'/'pressure' inside speciation['carbonate_system']).\n",
+                file=sys.stderr,
+            )
+            sys.exit(1)
 
         ph_val = None
         if "pH" in self.p_dict and self.p_dict["pH"] is not None:
