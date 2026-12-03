@@ -3,8 +3,6 @@
 Declarative definition of all chemical species in the diagenetic system with carbonate chemistry.
 """
 
-import numpy as np
-
 
 # -----------------------------------------------------------------------------
 # Isotope Reference Standards
@@ -17,16 +15,6 @@ isotope_standards: dict = {
         "unit": "mUr",
     },
 }
-
-
-def boudreau_o2(T_profile, phi):
-    """Temperature porosity corrected O2 molecular diffusion."""
-    phi_val = phi.value if hasattr(phi, "value") else phi
-    return (
-        (0.2604 + 0.006363 * (T_profile + 273.15))
-        * 1e-9
-        / (1.0 - np.log(phi_val**2))
-    )
 
 
 species = {
