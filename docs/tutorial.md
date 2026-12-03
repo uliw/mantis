@@ -376,9 +376,9 @@ For dissolved ions, molecular diffusion coefficients in sediment are calculated 
 
 $$D_0^{\text{pw}}(T) = (m_0 + m_1 \cdot T) \times 10^{-10} \quad [\text{m}^2/\text{s}]$$
 
-$$D_{\text{sed}}(T, S, P, \phi) = D_0^{\text{pw}}(T) \cdot \frac{\mu(T, 0, 1.01)}{\mu(T, S, P)} \cdot \frac{1}{1 - \ln(\phi^2)}$$
+$$D_{\text{sed}}(T, S, P, \phi) = D_0^{\text{pw}}(T) \cdot \frac{\mu(T, 0, 1.0)}{\mu(T, S, P)} \cdot \frac{1}{1 - \ln(\phi^2)}$$
 
-By default, MANTIS uses marine bottom-water conditions (`salinity=35.0` PSU, `pressure=1.01` bar at the SWI, plus a depth-dependent hydrostatic pressure profile $P(z)$), which can be overridden in `model.configure(...)` (set `salinity=0.0` for freshwater). For ions following this relationship, simply set:
+In simulation runs, you must explicitly specify `temp`, `salinity`, and `pressure` via `model.configure(...)` (or provide `salinity`/`pressure` inside `speciation["carbonate_system"]`; MANTIS exits with an error if any of these three parameters is omitted). Standalone `mantis.diff_lib` helpers (`seawater_viscosity`, `diff_coeff`, `boudreau_o2`) default to freshwater conditions (`S=0.0` PSU, `P=1.0` bar). For ions following this relationship, simply set:
 
 ```python
 "diff_coeff_function": "diff_coeff",
@@ -407,7 +407,7 @@ If a species requires a custom non-standard diffusivity formulation, you can def
 ```python
 from mantis.diff_lib import seawater_viscosity
 
-def custom_gas_diff(T_profile, phi, S=35.0, P=1.01):
+def custom_gas_diff(T_profile, phi, S=0.0, P=1.0):
     """Custom viscosity- and tortuosity-corrected gas diffusion coefficient."""
     phi_val = phi.value if hasattr(phi, "value") else phi
     mu_sw = seawater_viscosity(T_profile, S=S, P=P)
@@ -765,8 +765,9 @@ if __name__ == "__main__":
         dt_min="1 second",             # Minimum timestep before solver gives up
         w="0.2 cm/yr",                 # Sediment accumulation / burial rate
         phi=0.8,                       # Porosity (80% porewater, 20% solids)
-        salinity=35.0,                 # Bottom-water salinity in PSU (default: 35.0; use 0.0 for freshwater)
-        pressure=1.01,                 # Total SWI pressure in bar (default: 1.01; accepts units like "50 bar")
+        temp=[10.0, 10.1],             # Sediment temperature [deg C] (required)
+        salinity=35.0,                 # Bottom-water salinity in PSU (required; use 0.0 for freshwater)
+        pressure=1.013,                # Total SWI pressure in bar (required; accepts units like "50 bar")
         isotopes=True,                 # Enable 34S/32S isotope tracking
 
         # Macrofaunal bioturbation mixing (sediment surface down to 6 cm)
