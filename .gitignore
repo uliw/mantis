@@ -57,3 +57,4 @@ venv/
 # Sphinx documentation build
 docs/_build/
 docs/api/generated/
+*.png
