@@ -753,6 +753,8 @@ class DiageneticModel:
                 self.p_dict["bioirrigation"] = c_val
             elif key == "blas_threads":
                 self.p_dict["blas_threads"] = normalize_blas_threads(val, param_name="blas_threads")
+            elif key == "species_resolved_diffusion":
+                self.p_dict["species_resolved_diffusion"] = bool(val)
             else:
                 self.p_dict[key] = self._convert_value(val, param_name=key)
 
@@ -1355,6 +1357,12 @@ class DiageneticModel:
 
         is_carbonate = carb_cfg is not None
         self.mp.is_carbonate = is_carbonate
+        if "species_resolved_diffusion" in self.p_dict:
+            self.mp.species_resolved_diffusion = bool(self.p_dict["species_resolved_diffusion"])
+        elif isinstance(carb_cfg, dict) and "species_resolved_diffusion" in carb_cfg:
+            self.mp.species_resolved_diffusion = bool(carb_cfg["species_resolved_diffusion"])
+        else:
+            self.mp.species_resolved_diffusion = True
 
         # Require explicit temperature, salinity, and pressure configuration
         missing_env = []
@@ -1551,7 +1559,32 @@ class DiageneticModel:
                 )
             else:
                 if has_ta and has_dic and ta_top is not None and dic_top is not None:
-                    carb_spec = solve_carbonate_speciation_from_ta_dic(float(ta_top), float(dic_top), carb_constants)
+                    has_non_carb_ta = any(
+                        isinstance(sp_v, dict)
+                        and "isotope_of" not in sp_v
+                        and sp_v.get("include_in_TA", sp_v.get("include_in_ta")) is not None
+                        for sp_v in species_defs.values()
+                    )
+                    if has_non_carb_ta:
+                        from mantis.diff_lib import evaluate_boundary_speciation
+
+                        b_spec = evaluate_boundary_speciation(
+                            self._parsed_bc_map,
+                            self.mp,
+                            side="top",
+                            fallback_state={"TA": float(ta_top), "DIC": float(dic_top)},
+                        )
+                        carb_spec = {
+                            "TA": float(ta_top),
+                            "DIC": float(dic_top),
+                            "pH": float(b_spec.get("pH", 7.5)),
+                            "Hplus": float(b_spec.get("Hplus", 1e-4)) / 1000.0,
+                            "CO3": float(b_spec.get("CO3", 0.0)),
+                            "HCO3": float(b_spec.get("HCO3", 0.0)),
+                            "CO2": float(b_spec.get("CO2", 0.0)),
+                        }
+                    else:
+                        carb_spec = solve_carbonate_speciation_from_ta_dic(float(ta_top), float(dic_top), carb_constants)
                 elif has_ph and has_dic and dic_top is not None and ph_top is not None:
                     carb_spec = solve_carbonate_speciation_from_dic_ph(float(dic_top), float(ph_top), carb_constants)
                 elif ta_top is not None and ph_top is not None:  # has_ph and has_ta
@@ -1942,9 +1975,9 @@ class DiageneticModel:
         # Carbonate system boundary condition consistency:
         if is_carbonate and hasattr(self.mp, "carb_spec_top"):
             carb_spec = self.mp.carb_spec_top
-            if "TA" in bc_map:
+            if "TA" in bc_map and bc_map["TA"].get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
                 bc_map["TA"]["top"] = carb_spec["TA"]
-            if "DIC" in bc_map:
+            if "DIC" in bc_map and bc_map["DIC"].get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
                 bc_map["DIC"]["top"] = carb_spec["DIC"]
             if "CO3" in bc_map:
                 bc_map["CO3"]["top"] = carb_spec["CO3"]
@@ -2008,6 +2041,23 @@ class DiageneticModel:
                         raise RuntimeError(f"Failed to compute diffusion for '{sp_name}' with {fn_name}(): {e}")
                 else:
                     raise AttributeError(f"Diffusion function '{fn_name}' for species '{sp_name}' not found in species.py or diff_lib.")
+
+        # Populate default Boudreau (1997) molecular diffusivities for carbonate sub-species
+        # when species-resolved diffusion is enabled and no explicit override was provided.
+        if is_carbonate and getattr(self.mp, "species_resolved_diffusion", True):
+            for sub_sp in ("CO2", "HCO3", "CO3"):
+                sub_meta = species_defs.get(sub_sp, {})
+                if not isinstance(sub_meta, dict) or sub_meta.get("diffusion") is None:
+                    d_params = diff_lib_mod.DEFAULT_SPECIATED_DIFFUSION[sub_sp]
+                    d_sub_val = diff_lib_mod.diff_coeff(
+                        T=T_profile,
+                        m0=d_params["m0"],
+                        m1=d_params["m1"],
+                        phi=self.mp.phi,
+                        S=sal_val,
+                        P=P_z,
+                    )
+                    setattr(D_mol, sub_sp, d_sub_val)
 
         # Lumped mixed-phase diffusion scaling (porewater retardation)
         from mantis.diff_lib import (
@@ -2189,9 +2239,17 @@ class DiageneticModel:
             from mantis.diff_lib import compute_carbonate_speciation
 
             carb_spec = self.mp.carb_spec_top
-            if hasattr(c, "TA"):
+            if (
+                hasattr(c, "TA")
+                and species_defs.get("TA", {}).get("init") is None
+                and bc_map.get("TA", {}).get("type", "Dirichlet") in ("Dirichlet", "dissolved")
+            ):
                 c.TA.setValue(carb_spec["TA"])
-            if hasattr(c, "DIC"):
+            if (
+                hasattr(c, "DIC")
+                and species_defs.get("DIC", {}).get("init") is None
+                and bc_map.get("DIC", {}).get("type", "Dirichlet") in ("Dirichlet", "dissolved")
+            ):
                 c.DIC.setValue(carb_spec["DIC"])
             if hasattr(c, "CO3"):
                 c.CO3.setValue(carb_spec["CO3"])
