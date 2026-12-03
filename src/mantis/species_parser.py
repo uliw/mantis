@@ -616,6 +616,10 @@ def validate_and_normalize_speciation(
                                 species_defs[sp_name].setdefault("alias_of", f"{eq_parent}.sorbed")
                         if "include_in_TA" in sp_meta:
                             species_defs[sp_name]["include_in_TA"] = float(sp_meta["include_in_TA"])
+                        if "diffusion" in sp_meta and sp_meta["diffusion"] is not None:
+                            species_defs[sp_name]["diffusion"] = copy.deepcopy(sp_meta["diffusion"])
+                        if "diff_coeff_function" in sp_meta and sp_meta["diff_coeff_function"] is not None:
+                            species_defs[sp_name]["diff_coeff_function"] = sp_meta["diff_coeff_function"]
                         if "fraction" in sp_meta:
                             species_defs[sp_name]["fraction"] = sp_meta["fraction"]
                         if "equilibrium_of" not in species_defs[sp_name] and eq_parent:
