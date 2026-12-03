@@ -102,6 +102,8 @@ def main():
         t_end="2 kyr",
         dt_max="10 yr",
         temp=[5.0, 5.0],
+        salinity=35.0,
+        pressure=50.0,
         w="0.1404 cm/yr",  # Deep burial velocity: w_inf = Fsed / rho_s / (1 - phi_bottom)
         # Diffusive Boundary Layer (DBL): in Du (2023) Table 1 & Table 6, DBL delta = 0.05 cm
         # is only specified for SO4 (which has Robin BC with DBL in SedTrace).

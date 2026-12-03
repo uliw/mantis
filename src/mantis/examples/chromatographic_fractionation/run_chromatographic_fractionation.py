@@ -48,6 +48,7 @@ def main():
         dt_max="2 day",
         temp=[10.0, 10.0],
         salinity=0.0,           # Idealized freshwater column matching analytical Ogata-Banks benchmark
+        pressure=1.0,
         w="0 cm/yr",
         advection="-5 cm/yr",   # Downward porewater advection: 5 cm/yr (u > 0 downward)
         diffusive_boundary_layer=None,

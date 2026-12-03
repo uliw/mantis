@@ -41,6 +41,8 @@ if __name__ == "__main__":
         t_end="5 yr",
         dt_max="1 yr",
         temp=[4.2, 4.2],
+        salinity=34.3,
+        pressure=79.0,
         w="0.0275 cm/yr",
         advection="10 cm/yr",
         phi=0.74,
