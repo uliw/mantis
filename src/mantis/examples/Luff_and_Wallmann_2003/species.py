@@ -98,8 +98,8 @@ species = {
         "diffusion": "DIC",
         "bc_top": {"Dirichlet": 4.76},  # Table 1: TA_carb (2.26) + HS- (2.5) = 4.76 mM
         "bc_bot": {
-            "Dirichlet": 29.394
-        },  # Calcite equilibrium at bottom: CA (15.83) + HS- (13.57) = 29.4 mM (Table 1: 29.4 mM)
+            "Dirichlet": 31.90
+        },  # Table 1: HCO3- (15.6) + 2*CO32- (0.4) + HS- (15.9) = 31.90 mM
         "prefill": True,
     },
     "TPO4": {
@@ -108,8 +108,8 @@ species = {
         "formula": "H3PO4",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 3.54, "m1": 0.187},
-        "bc_top": {"Dirichlet": 0.047},  # 47.3 uM
-        "bc_bot": {"Dirichlet": 0.012},  # 11.7 uM
+        "bc_top": {"Dirichlet": 0.045},  # Table 1: 45 uM
+        "bc_bot": {"Dirichlet": 0.015},  # Table 1: 15 uM
         "prefill": True,
     },
     "TNH4": {
@@ -118,8 +118,18 @@ species = {
         "formula": "NH4",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 10.7, "m1": 0.365},
-        "bc_top": {"Dirichlet": 0.117},  # 117 uM
-        "bc_bot": {"Dirichlet": 0.210},  # ~210 uM
+        "bc_top": {"Dirichlet": 0.100},  # Table 1: 100 uM
+        "bc_bot": {"Dirichlet": 0.230},  # Table 1: 230 uM
+        "prefill": True,
+    },
+    "TBOH4": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "H3BO3",
+        "diff_coeff_function": "diff_coeff",
+        "diffusion": {"m0": 5.60, "m1": 0.228},  # Boudreau (1997) Table 4.6 for B(OH)3
+        "bc_top": {"Dirichlet": 0.4185},  # Uppstrom (1974) at 34.3 PSU, rho_sw = 1027.2 kg/m^3
+        "bc_bot": {"Dirichlet": 0.4185},  # Upward advective inflow boundary (Luff & Wallmann 2003)
         "prefill": True,
     },
     # -------------------------------------------------------------------------
@@ -163,7 +173,7 @@ species = {
         "include": True,
         "formula": "CaCO3",
         "diffusion": None,
-        "bc_top": {"Robin": "1.0 umol/(cm^2 * yr)"},
+        "bc_top": {"Robin": "2.0 umol/(cm^2 * yr)"},
         # Background sediment carbonate (~18 wt% = 4500 mol/m^3_solid)
         "init": lambda z: np.full_like(z, 4500.0),
         "prefill": False,
@@ -173,7 +183,7 @@ species = {
         "include": True,
         "formula": "CaCO3",
         "diffusion": None,
-        "bc_top": {"Robin": "1.0 umol/(cm^2 * yr)"},
+        "bc_top": {"Robin": "0.0 umol/(cm^2 * yr)"},
         # Pure authigenic mineral phase, initialized to 0.0
         "init": 0.0,
         "prefill": False,
@@ -189,10 +199,10 @@ speciation = {
         "type": "carbonate_system",
         "primary": {"dic": "DIC", "ta": "TA"},
         "species": ["Hplus", "CO3", "HCO3"],
-        "pressure": 79.0,  # 500 m water depth (~50 bar hydrostatic pressure)
-        "salinity": 34.3,  # 35 PSU bottom water salinity
+        "pressure": 79.03,  # 78.0 atm = 79.03 bar (Table 1)
+        "salinity": 34.3,  # 34.30 PSU bottom water salinity
         "adjust_omega": False,  # Retain exact boundary values without forcing calcite equilibrium
-        "ph_scale": "free",
+        "ph_scale": "total",
         "controls": ["DIC", "TA"],
         "DIC": 2.53,
         "TA": 4.76,
@@ -200,16 +210,36 @@ speciation = {
     "sulfide_acid_base": {
         "type": "acid_base",
         "primary": "H2S_tot",
-        "constants": {"pKa1": 7.0},
+        "constants": {"pKa1": 6.851},  # Millero (1995) Total/SWS scale at 4.2 C, 34.3 PSU, 79 bar
         "species": {
             "HS": {
                 "phase": "liquid",
                 "fraction": "Ka1 / (Hplus + Ka1)",
                 "include_in_TA": 1.0,
+                "diffusion": {"m0": 10.4, "m1": 0.273},
             },
             "H2S": {
                 "phase": "liquid",
                 "fraction": "Hplus / (Hplus + Ka1)",
+                "diffusion": {"m0": 8.74, "m1": 0.417},
+            },
+        },
+    },
+    "borate_acid_base": {
+        "type": "acid_base",
+        "primary": "TBOH4",
+        "constants": {"pKB": 8.8160},  # Dickson (1990) + Millero (1995) Total scale at 4.2 C, 34.3 PSU, 79 bar
+        "species": {
+            "BOH4": {
+                "phase": "liquid",
+                "fraction": "KB / (Hplus + KB)",
+                "include_in_TA": 1.0,
+                "diffusion": {"m0": 5.04, "m1": 0.205},
+            },
+            "BOH3": {
+                "phase": "liquid",
+                "fraction": "Hplus / (Hplus + KB)",
+                "diffusion": {"m0": 5.60, "m1": 0.228},
             },
         },
     },

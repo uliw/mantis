@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
-from mantis.diff_lib import make_grid_from_sections, compute_carbonate_speciation
+from mantis.diff_lib import make_grid_from_sections
 
 DIR = Path(__file__).resolve().parent
 
@@ -50,37 +50,13 @@ grid_setup = [
 mesh, z_m = make_grid_from_sections(grid_setup)
 z_cm = np.array(mesh.cellCenters[0]) * 100.0
 
-# 2. Load model output and measured data
+# 2. Load model output, measured data, and digitized Luff & Wallmann (2003) steady-state model
 state = np.load(DIR / "run_luff_model_state.npz")
 meas = pd.read_csv(DIR / "data_so143_55_2.csv")
+luff = pd.read_csv(DIR / "luff_2003_model_steady.csv")
 
-# 3. Compute in-situ speciation and pH across all cells
-class Container:
-    pass
-
-class MP:
-    is_carbonate = True
-    K1_carb = 8.446e-7
-    K2_carb = 4.533e-10
-    species_defs = {
-        "H2S_tot": {"phase": "liquid", "include": True},
-        "HS": {
-            "phase": "liquid",
-            "include": False,
-            "equilibrium_of": "H2S_tot",
-            "fraction": "Ka1 / (Hplus + Ka1)",
-            "constants": {"pKa1": 7.0},
-            "include_in_TA": 1.0,
-        },
-    }
-
-c = Container()
-c.TA = state["TA"]
-c.DIC = state["DIC"]
-c.H2S_tot = state["H2S_tot"]
-mp = MP()
-compute_carbonate_speciation(c, mp)
-sim_ph = c.pH
+# 3. In-situ porewater pH directly from model state
+sim_ph = state["pH"]
 
 # 4. Total CaCO3 in wt%
 # Solid phase in mantis is in mol/m^3_solid.
@@ -92,7 +68,8 @@ sim_caco3_wt = (state["Calcite"] + state["Aragonite"]) * 100.086 / 25000.0
 fig, axs = plt.subplots(2, 4, figsize=(16, 9), sharey=True)
 
 # Panel 1: Sulfate (SO4)
-axs[0, 0].plot(state["SO4"], z_cm, "b-", lw=2.2, label="Model")
+axs[0, 0].plot(state["SO4"], z_cm, "b-", lw=2.2, label="Mantis")
+axs[0, 0].plot(luff["SO4_mM"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[0, 0].plot(meas["SO4_mM"], meas["depth_cm"], "b*", markersize=9, label="Measured")
 axs[0, 0].set_xlabel("SO4 [mM]")
 axs[0, 0].set_ylabel("Depth [cm]")
@@ -103,7 +80,8 @@ axs[0, 0].grid(True, linestyle="--", alpha=0.5)
 axs[0, 0].set_title("Sulfate (SO4)")
 
 # Panel 2: Dissolved Calcium (Ca2+)
-axs[0, 1].plot(state["Ca2"], z_cm, "g-", lw=2.2, label="Model")
+axs[0, 1].plot(state["Ca2"], z_cm, "g-", lw=2.2, label="Mantis")
+axs[0, 1].plot(luff["Ca_mM"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[0, 1].plot(meas["Ca_mM"], meas["depth_cm"], "g*", markersize=9, label="Measured")
 axs[0, 1].set_xlabel("Ca2+ [mM]")
 axs[0, 1].set_xlim(2, 11)
@@ -112,16 +90,18 @@ axs[0, 1].grid(True, linestyle="--", alpha=0.5)
 axs[0, 1].set_title("Dissolved Calcium (Ca2+)")
 
 # Panel 3: Total Alkalinity (TA)
-axs[0, 2].plot(state["TA"], z_cm, "m-", lw=2.2, label="Model")
+axs[0, 2].plot(state["TA"], z_cm, "m-", lw=2.2, label="Mantis")
+axs[0, 2].plot(luff["TA_mM"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[0, 2].plot(meas["TA_mM"], meas["depth_cm"], "m*", markersize=9, label="Measured")
 axs[0, 2].set_xlabel("TA [mM]")
-axs[0, 2].set_xlim(0, 35)
+axs[0, 2].set_xlim(0, 40)
 axs[0, 2].legend(loc="lower right")
 axs[0, 2].grid(True, linestyle="--", alpha=0.5)
 axs[0, 2].set_title("Total Alkalinity (TA)")
 
 # Panel 4: Total Sulfide (H2S / H2S_tot)
-axs[0, 3].plot(state["H2S_tot"], z_cm, color="brown", lw=2.2, label="Model")
+axs[0, 3].plot(state["H2S_tot"], z_cm, color="brown", lw=2.2, label="Mantis")
+axs[0, 3].plot(luff["H2S_mM"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[0, 3].plot(meas["H2S_mM"], meas["depth_cm"], "*", color="brown", markersize=9, label="Measured")
 axs[0, 3].set_xlabel("H2S [mM]")
 axs[0, 3].set_xlim(0, 25)
@@ -130,7 +110,8 @@ axs[0, 3].grid(True, linestyle="--", alpha=0.5)
 axs[0, 3].set_title("Total Sulfide (TH2S)")
 
 # Panel 5: Phosphate (TPO4)
-axs[1, 0].plot(state["TPO4"] * 1000.0, z_cm, color="darkorange", lw=2.2, label="Model")
+axs[1, 0].plot(state["TPO4"] * 1000.0, z_cm, color="darkorange", lw=2.2, label="Mantis")
+axs[1, 0].plot(luff["PO4_uM"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[1, 0].plot(meas["PO4_uM"], meas["depth_cm"], "*", color="darkorange", markersize=9, label="Measured")
 axs[1, 0].set_xlabel("PO4 [uM]")
 axs[1, 0].set_ylabel("Depth [cm]")
@@ -140,7 +121,8 @@ axs[1, 0].grid(True, linestyle="--", alpha=0.5)
 axs[1, 0].set_title("Phosphate (TPO4)")
 
 # Panel 6: Ammonia (TNH4)
-axs[1, 1].plot(state["TNH4"] * 1000.0, z_cm, color="teal", lw=2.2, label="Model")
+axs[1, 1].plot(state["TNH4"] * 1000.0, z_cm, color="teal", lw=2.2, label="Mantis")
+axs[1, 1].plot(luff["NH4_uM"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[1, 1].plot(meas["NH4_uM"], meas["depth_cm"], "*", color="teal", markersize=9, label="Measured")
 axs[1, 1].set_xlabel("NH4 [uM]")
 axs[1, 1].set_xlim(80, 240)
@@ -149,7 +131,8 @@ axs[1, 1].grid(True, linestyle="--", alpha=0.5)
 axs[1, 1].set_title("Ammonia (TNH4)")
 
 # Panel 7: Solid CaCO3 (wt%)
-axs[1, 2].plot(sim_caco3_wt, z_cm, color="purple", lw=2.2, label="Model (current)")
+axs[1, 2].plot(sim_caco3_wt, z_cm, color="purple", lw=2.2, label="Mantis")
+axs[1, 2].plot(luff["CaCO3_wt_pct"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[1, 2].plot(meas["CaCO3_wt_pct"], meas["depth_cm"], "*", color="purple", markersize=9, label="Measured")
 axs[1, 2].set_xlabel("CaCO3 [wt%]")
 # axs[1, 2].set_xlim(0, 30)
@@ -158,7 +141,8 @@ axs[1, 2].grid(True, linestyle="--", alpha=0.5)
 axs[1, 2].set_title("Carbonate Solid (CaCO3)")
 
 # Panel 8: Porewater pH
-axs[1, 3].plot(sim_ph, z_cm, color="crimson", lw=2.2, label="Model (in-situ)")
+axs[1, 3].plot(sim_ph, z_cm, color="crimson", lw=2.2, label="Mantis (in-situ)")
+axs[1, 3].plot(luff["pH"], luff["depth_cm"], "k--", lw=1.6, label="Luff & Wallmann (2003)")
 axs[1, 3].plot(meas["pH"], meas["depth_cm"], "*", color="crimson", markersize=9, label="Measured (degassed)")
 axs[1, 3].set_xlabel("pH")
 axs[1, 3].set_xlim(6.0, 9.0)
@@ -167,6 +151,7 @@ axs[1, 3].grid(True, linestyle="--", alpha=0.5)
 axs[1, 3].set_title("Porewater pH")
 
 plt.tight_layout()
+out_fig = DIR / "luff_measured_vs_modeled.png"
 out_pdf = DIR / "luff_measured_vs_modeled.pdf"
 plt.savefig(out_fig, dpi=200)
 plt.savefig(out_pdf)
