@@ -112,18 +112,22 @@ model.configure(
   - *When to set*: Essential for cold vents, groundwater discharge, or compaction-driven upward advection.
 - ~phi~ (float | dict | callable | list | ndarray, default: ~0.8~):
   - *Context*: Sediment porosity. May be a constant float, a ~dict~ defining an exponential compaction profile (keys: ~"top"~, ~"bottom"~ / ~"inf"~, and ~"half_depth"~ / ~"z_half"~ or ~"decay"~ / ~"z_decay"~, which automatically calls [[*~compute_porosity_profile~][~compute_porosity_profile~]]), a callable ~phi(z)~ accepting depth coordinates ~z~ [m], or a pre-computed ~list~ / ~ndarray~ matching the grid length. Note that passing a ~list~ or ~ndarray~ uses the values directly without calling ~compute_porosity_profile~; Mantis provides [[*~compute_porosity_profile~][~compute_porosity_profile~]] to compute exponential depth profiles directly.
-  - *When to set*: Set based on core measurements. Porosity scales solute inventories and governs tortuosity corrections ($D_{\text{eff}} = \phi^2 D_{\text{mol}}$).
+  - *When to set*: Set based on core measurements. Porosity scales solute inventories and governs tortuosity corrections ($D_{\text{sed}} = D_0 / (1 - \ln \phi^2)$).
 - ~temp~ (float | list, default: ~10.0~):
   - *Context*: Sediment temperature [°C]. Can be a constant or a two-element list ~[T_top, T_bottom]~ to impose a linear geothermal gradient.
-  - *When to set*: Affects temperature-dependent molecular diffusion coefficients.
+  - *When to set*: Affects temperature-dependent molecular diffusion coefficients, seawater viscosity, and carbonate thermodynamics.
+- ~salinity~ (float | str, default: ~35.0~):
+  - *Context*: Bottom-water practical salinity in PSU (accepts strings like ~"34.5 psu"~; set ~0.0~ for freshwater). Governs seawater viscosity scaling in ~diff_coeff~ / ~boudreau_o2~ and carbonate speciation constants. Precedence: ~model.configure(...)~ > ~speciation["carbonate_system"]["salinity"]~ > ~35.0~.
+- ~pressure~ (float | str, default: ~1.01~):
+  - *Context*: Total pressure at the sediment-water interface (SWI) in bar (accepts Pint unit strings such as ~"50 bar"~, ~"1 atm"~, ~"500 dbar"~). Combined with seawater density to form the hydrostatic pressure depth profile $P(z) = P_0 + \rho_{\text{sw}} g z \times 10^{-5}\ \text{bar}$. Precedence: ~model.configure(...)~ > ~speciation["carbonate_system"]["pressure"]~ > ~1.01~.
 - ~pH~ (float, default: ~7.5~):
   - *Context*: Master sediment pH. Passed to ~get_reaction_constants~ and used in speciation/solubility calculations.
 - ~diffusive_boundary_layer~ / ~dbl~ (str | float, default: ~0.0~):
-  - *Context*: Stagnant boundary layer thickness above the sediment-water interface (e.g., ~"1 mm"~).
+  - *Context*: Stagnant boundary layer thickness above the sediment-water interface (e.g., ~"1 mm"~). Free-water transport across the DBL uses molecular diffusion ($D_{\text{mol}} \cdot (1 - \ln \phi_0^2)$) only, without biodiffusion.
   - *When to set*: Include when modeling micro-sensor benthic chamber experiments or low-energy deep-sea environments where DBL controls solute influx.
 - ~bioturbation~ (dict):
-  - *Keys*: ~"BT0"~ (biodiffusion coefficient, e.g., ~"4 cm^2/yr"~), ~"depth"~ (mixed layer depth, e.g., ~"6 cm"~), ~"attenuation"~ / ~"decay"~ (transition decay width, e.g., ~"2 cm"~), ~"profile"~ (~"exponential"~ or ~"linear"~).
-  - *When to set*: Set whenever benthic macrofaunal particle mixing is present in upper sediment layers.
+  - *Keys*: ~"BT0"~ (biodiffusion coefficient, e.g., ~"4 cm^2/yr"~), ~"depth"~ (mixed layer depth, e.g., ~"6 cm"~), ~"attenuation"~ / ~"decay"~ (transition decay width, e.g., ~"2 cm"~), ~"profile"~ (~"sigmoidal"~ default or ~"exponential"~), ~"solutes"~ (~bool~, default ~True~ — applies $D_b(z)$ to porewater solutes as well as solids per Meysman et al., 2005; set ~False~ for solid-only mixing).
+  - *When to set*: Set whenever benthic macrofaunal mixing of sediment grains and interstitial water is present in upper sediment layers.
 - ~bioirrigation~ (dict):
   - *Keys*: ~"BI0"~ (irrigation rate constant, e.g., ~"182.6 /year"~), ~"depth"~, ~"attenuation"~, ~"profile"~.
   - *When to set*: Set when burrow-ventilating infauna pump bottom water into pore fluids, enhancing solute exchange independently of particle mixing.
@@ -406,3 +410,55 @@ age_yr = compute_sediment_age(
 - *Returns*:
   - ~np.ndarray~: Mean sediment age profile $A(z)$ in years.
 - *When to use*: Use in post-processing or analysis scripts to convert sediment depth into mean depositional age, accounting for burial rate, compaction, and bioturbative mixing.
+
+*** ~seawater_viscosity~
+Calculates the dynamic viscosity of seawater $\mu(T, S, P)$ in centipoise ($\text{cP} = \text{mPa}\cdot\text{s}$) using the Kestin et al. (1981) / Boudreau (1997, Eq. 4.18) polynomial (matching R ~marelac::viscosity~ and ~SedTrace.jl~).
+
+#+BEGIN_SRC python
+from mantis.diff_lib import seawater_viscosity
+
+mu_sw = seawater_viscosity(T=10.0, S=35.0, P=1.01)
+#+END_SRC
+
+- ~T~ (float | array-like): Temperature in degrees Celsius.
+- ~S~ (float | array-like, default: ~35.0~): Practical salinity in PSU (set ~0.0~ for freshwater).
+- ~P~ (float | array-like, default: ~1.01~): Total pressure in bar.
+- *Returns*:
+  - ~float | np.ndarray~: Dynamic viscosity in cP.
+
+*** ~diff_coeff~
+Calculates the viscosity- and tortuosity-corrected sediment molecular diffusion coefficient ($\text{m}^2/\text{s}$) from Boudreau (1997, Table 4.6):
+
+$$D_{\text{sed}}(T, S, P, \phi) = (m_0 + m_1 T) \times 10^{-10} \cdot \frac{\mu(T, 0, 1.01)}{\mu(T, S, P)} \cdot \frac{1}{1 - \ln(\phi^2)}$$
+
+#+BEGIN_SRC python
+from mantis.diff_lib import diff_coeff
+
+D_so4 = diff_coeff(T=10.0, m0=4.99, m1=0.231, phi=0.8, S=35.0, P=1.01)
+#+END_SRC
+
+- ~T~ (float | array-like): Temperature in degrees Celsius.
+- ~m0~, ~m1~ (float): Linear regression parameters from Boudreau (1997, Table 4.6).
+- ~phi~ (float | array-like | CellVariable): Sediment porosity fraction in $(0, 1)$.
+- ~S~ (float | array-like, default: ~35.0~): Practical salinity in PSU (set ~0.0~ for freshwater).
+- ~P~ (float | array-like, default: ~1.01~): Total pressure in bar.
+- *Returns*:
+  - ~float | np.ndarray~: Sediment molecular diffusion coefficient in $\text{m}^2/\text{s}$.
+
+*** ~boudreau_o2~
+Calculates the temperature-, viscosity-, and tortuosity-corrected sediment molecular diffusion coefficient of dissolved $\text{O}_2$ ($\text{m}^2/\text{s}$, Boudreau 1997, Ch. 4):
+
+$$D_{\text{O}_2}(T, S, P, \phi) = \left(0.2604 + \frac{0.006383\,(T + 273.15)}{\mu(T, S, P)}\right) \times 10^{-9} \cdot \frac{1}{1 - \ln(\phi^2)}$$
+
+#+BEGIN_SRC python
+from mantis.diff_lib import boudreau_o2
+
+D_o2 = boudreau_o2(T=10.0, phi=0.85, S=35.0, P=1.01)
+#+END_SRC
+
+- ~T~ (float | array-like): Temperature in degrees Celsius.
+- ~phi~ (float | array-like | CellVariable): Sediment porosity fraction in $(0, 1)$.
+- ~S~ (float | array-like, default: ~35.0~): Practical salinity in PSU.
+- ~P~ (float | array-like, default: ~1.01~): Total pressure in bar.
+- *Returns*:
+  - ~float | np.ndarray~: Sediment molecular diffusion coefficient of dissolved $\text{O}_2$ in $\text{m}^2/\text{s}$. Can be referenced directly via ~"diff_coeff_function": "boudreau_o2"~ in ~species.py~.

@@ -3,15 +3,16 @@
 
 ## Bioturbation and Bio-irrigation
 
-Macrofaunal reworking of sediment particles (bioturbation) and burrow flushing of porewater (bio-irrigation) are represented as separate transport processes acting on the solid and dissolved phases, respectively.
+Macrofaunal reworking of bulk sediment (bioturbation) and burrow flushing of porewater (bio-irrigation) are represented as distinct physical processes in MANTIS.
 
-Solid-phase bioturbation is formulated as local, Fickian *intraphase* biodiffusion (Boudreau, 1986; Meysman et al., 2005), in which the solid volume fraction $(1 - \phi)$ is placed outside the spatial concentration gradient:
+Physical bioturbation transports bulk sediment parcels non-selectively—moving both solid sediment grains and the surrounding interstitial porewater (Meysman et al., 2005, Section 5.2). Using an intraphase Fickian biodiffusion formulation in which porosity weights sit outside the concentration gradient (preserving steady-state compaction without artificial porosity fluxes), bioturbative diffusive fluxes apply to both solid species ($1 - \phi$) and, by default (`"solutes": True`), dissolved porewater species ($\phi$):
 
 \begin{equation}
-J_{\text{bio}, s} = -(1 - \phi)\, D_b(z)\, \frac{\partial C_s}{\partial z}
+J_{\text{bio}, s} = -(1 - \phi)\, D_b(z)\, \frac{\partial C_s}{\partial z}, \qquad
+J_{\text{bio}, d} = -\phi\, D_b(z)\, \frac{\partial C_d}{\partial z}
 \end{equation}
 
-where $J_{\text{bio}, s}$ denotes the bioturbative diffusive flux of solid species $s$ ($\text{mol} \cdot \text{m}^{-2} \cdot \text{s}^{-1}$), $\phi$ denotes sediment porosity, $D_b(z)$ denotes the depth-dependent biodiffusion coefficient ($\text{m}^2 \cdot \text{s}^{-1}$), and $C_s$ denotes the solid-phase concentration ($\text{mol} \cdot \text{m}^{-3}_{\text{solid}}$). In this intraphase formulation, particle mixing homogenizes solid-phase concentrations without driving a net flux of porosity (i.e., solid grains are exchanged with solid grains while preserving the prescribed steady-state porosity profile).
+where $J_{\text{bio}, s}$ and $J_{\text{bio}, d}$ denote the bioturbative diffusive fluxes ($\text{mol} \cdot \text{m}^{-2} \cdot \text{s}^{-1}$), $\phi$ denotes sediment porosity, $D_b(z)$ denotes the depth-dependent biodiffusion coefficient ($\text{m}^2 \cdot \text{s}^{-1}$), $C_s$ denotes solid concentration ($\text{mol} \cdot \text{m}^{-3}_{\text{solid}}$), and $C_d$ denotes porewater concentration ($\text{mol} \cdot \text{m}^{-3}_{\text{pw}}$). Users wishing to restrict biodiffusion exclusively to solid and sorbed phases (e.g., to match legacy solid-only benchmarks such as SedTrace) can opt out with `"solutes": False` inside the `bioturbation` dictionary.
 
 MANTIS supports two depth-dependent profiles for the biodiffusion coefficient $D<sub>b</sub>(z)$. By default, MANTIS uses the sigmoidal profile (van de Velde & Meysman, 2016):
 
@@ -25,7 +26,7 @@ where $D_{b,0}$ denotes the biodiffusivity at the sediment&ndash;water interface
 D_b(z) = D_{b,0} \exp\!\left(-\frac{z}{x_{\text{bm}}}\right)
 \end{equation}
 
-where $D_{b,0}$ denotes the biodiffusivity at the SWI and $x_{\text{bm}}$ denotes the exponential attenuation depth scale. Bioturbation applies to all solid particulate species as well as to the adsorbed fraction $(1 - f_{\text{dis}})$ of mixed-phase (sorbing) species.
+where $D_{b,0}$ denotes the biodiffusivity at the SWI and $x_{\text{bm}}$ denotes the exponential attenuation depth scale. Under the default interphase mixing (`"solutes": True`), biodiffusion acts on solid species, dissolved solutes, and both phases of mixed-phase species (while at the SWI, solid particles do not diffuse directly into overlying water and transport across any Diffusive Boundary Layer uses molecular diffusion $D_{\text{mol}}$ only). With `"solutes": False`, bioturbation applies solely to solid species and the adsorbed fraction $(1 - f_{\text{dis}})$ of mixed-phase species.
 
 Bio-irrigation is parameterized as a nonlocal exchange process (Boudreau, 1984; Emerson et al., 1984) that flushes porewater at depth $z$ directly with overlying bottom water at concentration $C_{s,0}$:
 
@@ -48,6 +49,7 @@ Both processes are configured via dictionaries passed to `model.configure(...)` 
 
 -   `"sigmoidal"` (default): Uses both `"depth"` ($x_L$) and `"attenuation"` (or `"decay"`, $x_{\text{bm}}$) to produce a well-mixed upper layer of roughly constant $D_{b,0}$ down to $x_L$ followed by a smooth transition over width $x<sub>\text{bm}</sub>$.
 -   `"exponential"`: Decays monotonically from $D_{b,0}$ at the SWI with e-folding length scale `"attenuation"` (or `"decay"`; falls back to `"depth"` if omitted).
+-   `"solutes"` (`bool`, default `True`): When `True`, applies biodiffusion $D_b(z)$ to porewater solutes in addition to solids and sorbed phases; set to `False` for solid-only biodiffusion.
 
 For `bioirrigation`, MANTIS always uses the exponential profile above, parameterized by `"BI0"` ($\alpha_0$) and `"attenuation"` (or `"decay"` / `"depth"`, $x_{\text{irr}}$).
 
@@ -59,6 +61,7 @@ model.configure(
         "depth": "6 cm",
         "attenuation": "2 cm",
         "profile": "sigmoidal",  # optional; "sigmoidal" is the default
+        "solutes": True,         # optional; True is default (False for solid-only mixing)
     },
     # Or, for an exponential bioturbation profile:
     # bioturbation={
@@ -156,7 +159,7 @@ Because sorption reactions typically reach local chemical equilibrium on timesca
 
 When declaring a species in `species.py`, the `phase` attribute controls its physical compartment:
 
--   `"phase": "liquid"`: Pure porewater solutes (e.g., $\text{SO}_4^{2-}, \text{O}_2, \text{HS}^-$). The species inventory is scaled by porosity ($\phi$), and transport occurs via molecular diffusion, porewater advection, and bio-irrigation.
+-   `"phase": "liquid"`: Pure porewater solutes (e.g., $\text{SO}_4^{2-}, \text{O}_2, \text{HS}^-$). The species inventory is scaled by porosity ($\phi$), and transport occurs via molecular diffusion, porewater bioturbation (when `bioturbation["solutes"]` is `True`, the default), porewater advection, and bio-irrigation.
 -   `"phase": "solid"`: Pure solid minerals or particulates (e.g., $\text{POC}, \text{FeS}_2, \text{FeOOH}$). The species inventory is scaled by the solid fraction ($1 - \phi$), and transport occurs solely by sediment accumulation (burial) and particle bioturbation.
 -   `"phase": "mixed"`: Lumped pools containing both a dissolved porewater fraction and a surface-adsorbed solid fraction (e.g., $\text{Fe}^{2+}_{\text{total}}$).
 
@@ -172,20 +175,25 @@ Because a lumped pool resides partially in the pore fluid and partially in the s
 
 ### How MANTIS Handles Mixed-Phase Transport and Bioturbation
 
-In a lumped pool, the dissolved fraction and the adsorbed fraction experience entirely different physical transport processes:
+In a lumped pool, the dissolved fraction and the adsorbed fraction experience different physical transport regimes:
 
-1.  The ****dissolved fraction**** ($f_{\text{dis}}$) diffuses through pore fluids via molecular diffusion ($D_{\text{mol}}$) and is advected by porewater flow.
+1.  The ****dissolved fraction**** ($f_{\text{dis}}$) moves through pore fluids via molecular diffusion ($D_{\text{mol}}$), porewater biodiffusion ($D_{\text{bio}}$ when `"solutes": True`, the default), and porewater advection.
 2.  The ****adsorbed fraction**** ($1 - f_{\text{dis}}$) is bound to solid particles and is mixed upwards and downwards by macrofaunal bioturbation ($D_{\text{bio}}$) and buried at the sediment accumulation rate ($w_{\text{sed}}$).
 
-MANTIS automatically constructs a unified effective transport stencil that partitions transport according to the instantaneous local dissolved fraction $f_{\text{dis}}(z)$:
+MANTIS automatically constructs a unified effective transport stencil that partitions transport according to the instantaneous local dissolved fraction $f<sub>\text{dis}</sub>(z)$. Under default interphase bioturbation (`"solutes": True`):
+
+$$D_{\text{eff}}(z) = f_{\text{dis}}(z) \cdot \left[D_{\text{mol}}(z) + D_{\text{bio}}(z)\right] + \left[1.0 - f_{\text{dis}}(z)\right] \cdot D_{\text{bio}}(z) = f_{\text{dis}}(z) \cdot D_{\text{mol}}(z) + D_{\text{bio}}(z)$$
+
+When solid-only bioturbation is selected via `bioturbation={"solutes": False, ...}`:
 
 $$D_{\text{eff}}(z) = f_{\text{dis}}(z) \cdot D_{\text{mol}}(z) + \left[1.0 - f_{\text{dis}}(z)\right] \cdot D_{\text{bio}}(z)$$
 
 This dynamic partitioning has crucial physical consequences:
 
+-   At the sediment&ndash;water interface ($z = 0$), sorbed solid fractions cannot diffuse across the SWI into overlying bottom water via $D_{\text{bio}}$ ($d_{\text{in},s} = 0$), and any Diffusive Boundary Layer (DBL) resistance uses free-water molecular diffusion $D_{\text{mol}} \cdot (1 - \ln \phi_0^2)$ only.
 -   In the surface bioturbated zone ($D_{\text{bio}} > 0$), solid mixing transports sorbed iron upwards toward the sediment-water interface, where it can desorb and diffuse into the overlying water column.
 -   Neglecting bioturbation on the adsorbed fraction would artificially trap sorbed species in the sediment, leading to systematic over-prediction of authigenic mineral precipitation (e.g., $\text{FeS}$ burial).
--   When $f_{\text{dis}} \to 1$ (no sorption), $D_{\text{eff}}$ seamlessly reduces to pure molecular diffusion. When $f_{\text{dis}} \to 0$ (completely sorbed), $D_{\text{eff}}$ reduces to solid particle biodiffusion.
+-   When $f_{\text{dis}} \to 1$ (no sorption), the mixed-phase stencil seamlessly reduces to the pure liquid stencil ($D_{\text{eff}} = D_{\text{mol}} + D_{\text{bio}}$ by default, or $D_{\text{mol}}$ with `"solutes": False`). When $f_{\text{dis}} \to 0$ (completely sorbed), $D_{\text{eff}}$ reduces to solid particle biodiffusion.
 
 
 ### Declaring Lumped Species in `species.py`
