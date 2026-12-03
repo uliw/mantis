@@ -272,8 +272,8 @@ def generate_simulation_report(
     else:
         temp_str = str(temp_val)
 
-    sal_disp = getattr(mp, "salinity", getattr(mp, "S", 35.0))
-    p_disp = getattr(mp, "pressure", getattr(mp, "P", 1.01))
+    sal_disp = getattr(mp, "salinity", getattr(mp, "S", 0.0))
+    p_disp = getattr(mp, "pressure", getattr(mp, "P", 1.0))
 
     table1_rows = [
         {"Parameter": "Salinity", "Symbol": "$S$", "Depth Profile": "Constant", "Value": f"{float(sal_disp):.4g}", "Unit": "–"},
