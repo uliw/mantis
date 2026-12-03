@@ -486,6 +486,11 @@ class DiageneticModel:
             "tolerance": 1e-12,
             "dt_tolerance": 1e-5,
 
+            # Environmental & Transport defaults
+            "salinity": 35.0,
+            "pressure": 1.01,
+            "BT_solutes": True,
+
             # Monolithic Newton Settings
             "max_newton_iters": 12,
             "newton_tol": 1e-3,
@@ -519,6 +524,7 @@ class DiageneticModel:
         "depth": ("meter", "length unit, e.g. 'cm', 'm'"),
         "attenuation": ("meter", "length unit, e.g. 'cm', 'm'"),
         "decay": ("meter", "length unit, e.g. 'cm', 'm'"),
+        "pressure": ("bar", "pressure unit, e.g. 'bar', 'atm', 'dbar', 'MPa'"),
     }
 
     @staticmethod
@@ -591,6 +597,8 @@ class DiageneticModel:
                         return q.to("mol/m^3").magnitude
                     elif dim == Q_("1 mol/(m^2 * second)").dimensionality:
                         return q.to("mol/(m^2 * second)").magnitude
+                    elif dim == Q_("1 bar").dimensionality:
+                        return q.to("bar").magnitude
                     elif q.dimensionless and not isinstance(q.magnitude, str):
                         return q.magnitude
             except Exception:
@@ -611,6 +619,8 @@ class DiageneticModel:
                 return val.to("mol/m^3").magnitude
             elif dim == Q_("1 mol/(m^2 * second)").dimensionality:
                 return val.to("mol/(m^2 * second)").magnitude
+            elif dim == Q_("1 bar").dimensionality:
+                return val.to("bar").magnitude
             elif val.dimensionless:
                 return val.to_base_units().magnitude
         return val
@@ -653,7 +663,9 @@ class DiageneticModel:
             **Transport Processes**
             * ``w`` (float or str, default=0.0): Sediment accumulation rate / burial velocity (e.g. ``'0.1 cm/yr'``).
             * ``diffusive_boundary_layer`` or ``dbl`` (float or str, default=0.0): Thickness of stagnant boundary layer above SWI.
-            * ``bioturbation`` (dict): Solid-phase biodiffusion parameterization, e.g. ``{'BT0': '4 cm^2/yr', 'depth': '10 cm', 'profile': 'exponential'}``.
+            * ``salinity`` (float, default=35.0): Bottom-water salinity in PSU (used for viscosity-corrected diffusion and carbonate equilibria; set ``0.0`` for freshwater).
+            * ``pressure`` (float or str, default=1.01): Total pressure at the SWI in bar (accepts unit strings like ``'50 bar'``, ``'1 atm'``, ``'500 dbar'``).
+            * ``bioturbation`` (dict): Bulk biodiffusion parameterization, e.g. ``{'BT0': '4 cm^2/yr', 'depth': '10 cm', 'profile': 'exponential', 'solutes': True}``. Set ``'solutes': False`` to apply biodiffusion exclusively to solid/sorbed phases.
             * ``bioirrigation`` (dict): Solute flushing parameterization, e.g. ``{'BI0': '2 /yr', 'depth': '5 cm', 'profile': 'exponential'}``.
 
             **Chemical & Solver Settings**
@@ -688,6 +700,14 @@ class DiageneticModel:
                     self.p_dict["video_dt"] = self._convert_value(val, param_name="video_dt")
             elif key == "pH":
                 self.p_dict["pH"] = float(val)
+            elif key == "salinity":
+                if isinstance(val, str):
+                    s_clean = val.strip().lower().replace("psu", "").strip()
+                    self.p_dict["salinity"] = float(s_clean)
+                else:
+                    self.p_dict["salinity"] = float(val)
+            elif key == "pressure":
+                self.p_dict["pressure"] = float(self._convert_value(val, param_name="pressure"))
             elif key in ("steady_state_tolerance", "dt_tolerance"):
                 f_val = float(val)
                 self.p_dict["steady_state_tolerance"] = f_val
@@ -714,6 +734,8 @@ class DiageneticModel:
                     self.p_dict["BT_attenuation"] = float(c_val["decay"])
                 if "profile" in c_val:
                     self.p_dict["BT_profile"] = str(c_val["profile"]).lower()
+                if "solutes" in c_val:
+                    self.p_dict["BT_solutes"] = bool(c_val["solutes"])
                 self.p_dict["bioturbation"] = c_val
             elif key == "bioirrigation" and isinstance(val, dict):
                 c_val = self._convert_value(val)
@@ -1229,6 +1251,30 @@ class DiageneticModel:
         # 4. Otherwise, all speciation fractions are static scalars (fixed pH, constant Kd)
         return False, "all speciation fractions are static scalars / uncoupled (analytical Jacobian is mathematically exact)"
 
+    def _resolve_salinity_and_pressure(
+        self, carb_cfg: Any, is_carbonate: bool
+    ) -> tuple[float, float]:
+        """Resolve bottom-water salinity (PSU) and SWI pressure (bar) with user > carbonate > default precedence."""
+        if "salinity" in self._user_configured_keys and self.p_dict.get("salinity") is not None:
+            sal_val = float(self.p_dict["salinity"])
+        elif is_carbonate and isinstance(carb_cfg, dict) and carb_cfg.get("salinity") is not None:
+            raw_sal = carb_cfg["salinity"]
+            if isinstance(raw_sal, str):
+                sal_val = float(raw_sal.strip().lower().replace("psu", "").strip())
+            else:
+                sal_val = float(raw_sal)
+        else:
+            sal_val = float(self.p_dict.get("salinity", 35.0))
+
+        if "pressure" in self._user_configured_keys and self.p_dict.get("pressure") is not None:
+            p0_bar = float(self.p_dict["pressure"])
+        elif is_carbonate and isinstance(carb_cfg, dict) and carb_cfg.get("pressure") is not None:
+            p0_bar = float(self._convert_value(carb_cfg["pressure"], param_name="pressure"))
+        else:
+            p0_bar = float(self.p_dict.get("pressure", 1.01))
+
+        return sal_val, p0_bar
+
     def setup(self, plot_queue=None) -> tuple[data_container, data_container, data_container, list[str], np.ndarray, data_container, Any]:
         """Assembles grid, species variables, transport coefficients, and compiles reaction equations."""
         self.validate_simulation_files()
@@ -1262,6 +1308,8 @@ class DiageneticModel:
             self.mp.BI_depth = 0.0
         if not hasattr(self.mp, "isotopes"):
             self.mp.isotopes = True
+        if not hasattr(self.mp, "BT_solutes"):
+            self.mp.BT_solutes = True
 
         # 1. Parse species definitions & isotope standards
         raw_species = self._load_species_definitions()
@@ -1327,8 +1375,7 @@ class DiageneticModel:
             )
 
             # 1. Environmental parameters (P, S, T)
-            pressure_bar = float(carb_cfg.get("pressure", self.p_dict.get("pressure", 1.0)))
-            salinity = float(carb_cfg.get("salinity", self.p_dict.get("salinity", 34.0)))
+            salinity, pressure_bar = self._resolve_salinity_and_pressure(carb_cfg, is_carbonate)
             adjust_omega = bool(carb_cfg.get("adjust_omega", self.p_dict.get("adjust_omega", True)))
             ph_scale = str(carb_cfg.get("ph_scale", carb_cfg.get("pH_scale", self.p_dict.get("ph_scale", "free")))).lower().strip()
 
@@ -1805,25 +1852,32 @@ class DiageneticModel:
                     f"or a length-{self.mp.grid_points} profile."
                 )
 
+        # Resolve salinity and SWI pressure, then compute hydrostatic pressure profile P(z)
+        sal_val, p0_bar = self._resolve_salinity_and_pressure(carb_cfg, is_carbonate)
+        if is_carbonate and hasattr(self.mp, "carb_constants"):
+            rho_top = float(self.mp.carb_constants.rho_sw)
+        else:
+            from mantis.seawater_carbonate import calc_seawater_density
+
+            rho_top = float(calc_seawater_density(temp_c=float(T_profile[0]), salinity=sal_val))
+        # Hydrostatic pressure in bar: P(z) = P_0 + rho_sw * g * z * 1e-5
+        P_z = p0_bar + rho_top * 9.80665 * z * 1e-5
+        self.mp.salinity = sal_val
+        self.mp.pressure = p0_bar
+        self.mp.pressure_profile = P_z
+        self.mp.temp_profile = T_profile
+
         # Depth-dependent hydrostatic pressure & temperature profiles for carbonate thermodynamics
         if is_carbonate and isinstance(carb_cfg, dict):
             from mantis.seawater_carbonate import calc_carbonate_constants
 
             T_z = T_profile
-
-            p0_bar = float(carb_cfg.get("pressure", self.p_dict.get("pressure", 1.0)))
-            sal_val = float(carb_cfg.get("salinity", self.p_dict.get("salinity", 34.0)))
             ph_sc = str(carb_cfg.get("ph_scale", carb_cfg.get("pH_scale", self.p_dict.get("ph_scale", "free")))).lower().strip()
-            rho_top = float(self.mp.carb_constants.rho_sw)
-            # Hydrostatic pressure in bar: P(z) = P_0 + rho_sw * g * z * 1e-5
-            P_z = p0_bar + rho_top * 9.80665 * z * 1e-5
 
             self.mp.carb_constants_top = self.mp.carb_constants
             carb_z = calc_carbonate_constants(
                 temp_c=T_z, salinity=sal_val, pressure_bar=P_z, ph_scale=ph_sc
             )
-            self.mp.pressure_profile = P_z
-            self.mp.temp_profile = T_z
             self.mp.carb_constants_profile = carb_z
             self.mp.scale_factor = carb_z.scale_factor
             self.mp.pK1_carb = carb_z.pK1
@@ -1910,6 +1964,14 @@ class DiageneticModel:
                         kwargs["temp"] = T_profile
                     if "phi" in sig.parameters:
                         kwargs["phi"] = self.mp.phi
+                    if "S" in sig.parameters:
+                        kwargs["S"] = sal_val
+                    if "salinity" in sig.parameters:
+                        kwargs["salinity"] = sal_val
+                    if "P" in sig.parameters:
+                        kwargs["P"] = P_z
+                    if "pressure" in sig.parameters:
+                        kwargs["pressure"] = P_z
                     if isinstance(diff_spec, dict):
                         if "m0" in sig.parameters and "m0" in diff_spec:
                             kwargs["m0"] = diff_spec["m0"]
@@ -2061,7 +2123,10 @@ class DiageneticModel:
                 else:
                     var.setValue(0.0)
 
-                D_total = getattr(D_mol, sp_name, 0.0) + (D_mol.D_bio if is_solid else 0.0)
+                bt_solutes = bool(getattr(self.mp, "BT_solutes", True))
+                D_total = getattr(D_mol, sp_name, 0.0) + (
+                    D_mol.D_bio if (is_solid or bt_solutes) else 0.0
+                )
                 if not isinstance(D_total, CellVariable):
                     D_total = CellVariable(mesh=mesh, value=D_total)
 
