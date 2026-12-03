@@ -536,4 +536,58 @@ reactions = [
     assert 'getattr(mp, "msr_alpha", 1.0)' in code
 
 
+def test_zero_order_reaction_rate_independent_of_reactant(tmp_path):
+    """Verify reaction_order=0 generates rate_master = k * limiters without multiplying by master reactant."""
+    from mantis.generate_equation_system import EquationSystemGenerator
+    from mantis.diff_lib import data_container
+
+    luff_dir = BASE_DIR / "src" / "mantis" / "examples" / "Luff_and_Wallmann_2003"
+    validator = ReactionSystemValidator(
+        species_path=luff_dir / "species.py",
+        constants_path=luff_dir / "kinetic_constants.py",
+        reactions_path=luff_dir / "reactions.py",
+    )
+    reactions = [
+        {
+            "reaction_name": "calcite_precipitation",
+            "reaction": "Ca2 + DIC + 2 TA -> Calcite",
+            "k_value_name": "k_calcite_precip",
+            "limiters": ["calcite_precip_limiter"],
+            "reaction_order": 0,
+        }
+    ]
+    assert validator.validate_reactions(reactions) == []
+
+    generator = EquationSystemGenerator(reactions=reactions, validator=validator)
+    code = generator.generate_code()
+    ns: dict = {}
+    exec(compile(code, "<generated_zero_order>", "exec"), ns)
+
+    def _run_at_ca(ca_val: float) -> float:
+        c = data_container({
+            "Ca2": __import__("numpy").array([ca_val]),
+            "DIC": __import__("numpy").array([10.0]),
+            "TA": __import__("numpy").array([20.0]),
+            "Calcite": __import__("numpy").array([0.0]),
+            "CO3": __import__("numpy").array([2.0]),
+        })
+        mp = data_container({
+            "phi": __import__("numpy").array([0.8]),
+            "Ksp_calcite": 0.5,
+            "species_list": ["Ca2", "DIC", "TA", "Calcite"],
+        })
+        k = data_container({"k_calcite_precip": 4.0})
+        # Use fixed limiter value so only direct Ca2 multiplication would differ
+        lim = {"calcite_precip_limiter": __import__("numpy").array([2.5])}
+        _, rates = ns["diagenetic_reactions"](mp, c, k, lim=lim)
+        return float(rates["Calcite"][0])
+
+    rate_low_ca = _run_at_ca(2.0)
+    rate_high_ca = _run_at_ca(10.0)
+    expected = 0.8 * 4.0 * 2.5
+    assert rate_low_ca == pytest.approx(expected)
+    assert rate_high_ca == pytest.approx(expected)
+
+
+
 
