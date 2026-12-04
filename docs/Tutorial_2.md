@@ -347,10 +347,12 @@ MANTIS solves the generalized multi-acid alkalinity equilibrium iteratively acro
 ### Species-Resolved Diffusive Fluxes
 
 Although MANTIS transports conserved totals (`DIC`, `TA`, `H2S_tot`, `TBOH4`) rather than separate PDEs for every individual aqueous species, by default (`species_resolved_diffusion=True` in `model.configure()`) it evaluates the diffusive flux of every speciated component as the stoichiometric sum of its individual equilibrium sub-species fluxes (including fast-diffusing $\ce{H+}$ and $\ce{OH-}$ when water ionization is active):
+
 $$
 J_{\text{diff}, X} = -\phi \sum_j \alpha_{X, j}\,(D_j + D_b)\,\frac{\partial C_j}{\partial z}
 $$
-This prevents fast-diffusing ions such as $\ce{HS-}$, $\ce{OH-}$, or $\ce{CO2}$ from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>\ce{HCO3-}</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly overridden in `species.py`. For any custom `acid_base` system, you can attach an optional `"diffusion"` recipe directly inside each sub-species definition alongside `"formula"` and `"include_in_TA"`:
+
+This prevents fast-diffusing ions such as $\ce{HS-}$, $\ce{OH-}$, or $\ce{CO2}$ from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>HCO3-</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly overridden in `species.py`. For any custom `acid_base` system, you can attach an optional `"diffusion"` recipe directly inside each sub-species definition alongside `"formula"` and `"include_in_TA"`:
 
     "borate_acid_base": {
         "type": "acid_base",
