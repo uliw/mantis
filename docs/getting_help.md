@@ -1,15 +1,17 @@
-- [Getting help](#org91235a4)
+
+# Table of Contents
+
+1.  [Getting help](#org5a37329)
 
 
-<a id="org91235a4"></a>
+<a id="org5a37329"></a>
 
 # Getting help
 
 Please raise an issue on <https://github.com/uliw/mantis/issues> and include the output of the following commands:
 
-```jupyter-python
-python --version   
-python -c "import importlib.metadata; print(importlib.metadata.version('mantis-rtm'))"
-```
+    python --version   
+    python -c "import importlib.metadata; print(importlib.metadata.version('mantis-rtm'))"
 
-As well as information on whether you installed Mantis via GitHub, pip or conda
+As well as information on whether you installed Mantis via GitHub, pip or conda 
+

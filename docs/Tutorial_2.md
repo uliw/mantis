@@ -1,3 +1,5 @@
+
+
 # Advanced usage
 
 
@@ -53,102 +55,94 @@ Both processes are configured via dictionaries passed to `model.configure(...)` 
 
 For `bioirrigation`, MANTIS always uses the exponential profile above, parameterized by `"BI0"` ($\alpha_0$) and `"attenuation"` (or `"decay"` / `"depth"`, $x_{\text{irr}}$).
 
-```jupyter-python
-model.configure(
-    temp=[10.0, 10.1],
-    salinity=35.0,
-    pressure=1.013,
-    # Default sigmoidal bioturbation profile (mixed layer + smooth transition):
-    bioturbation={
-        "BT0": "4 cm^2/year",
-        "depth": "6 cm",
-        "attenuation": "2 cm",
-        "profile": "sigmoidal",  # optional; "sigmoidal" is the default
-        "solutes": True,         # optional; True is default (False for solid-only mixing)
-    },
-    # Or, for an exponential bioturbation profile:
-    # bioturbation={
-    #     "BT0": "4 cm^2/year",
-    #     "attenuation": "3 cm",
-    #     "profile": "exponential",
-    # },
-    # Exponential bio-irrigation profile:
-    bioirrigation={
-        "BI0": "182.6 /year",
-        "attenuation": "3.5 cm",
-    },
-)
-```
+    model.configure(
+        temp=[10.0, 10.1],
+        salinity=35.0,
+        pressure=1.013,
+        # Default sigmoidal bioturbation profile (mixed layer + smooth transition):
+        bioturbation={
+            "BT0": "4 cm^2/year",
+            "depth": "6 cm",
+            "attenuation": "2 cm",
+            "profile": "sigmoidal",  # optional; "sigmoidal" is the default
+            "solutes": True,         # optional; True is default (False for solid-only mixing)
+        },
+        # Or, for an exponential bioturbation profile:
+        # bioturbation={
+        #     "BT0": "4 cm^2/year",
+        #     "attenuation": "3 cm",
+        #     "profile": "exponential",
+        # },
+        # Exponential bio-irrigation profile:
+        bioirrigation={
+            "BI0": "182.6 /year",
+            "attenuation": "3.5 cm",
+        },
+    )
 
 
 ## Kinetic Isotope Effects
 
-To model isotope effects the main model script must set `isotopes=True`, the species file must define isotope species, and the reaction file must define isotope effects (you also need to update the plot file). A full example is available in the `examples/velde_et_al_2016/with_isotopes/` directory. The below snippets outline the basic steps.
+To model isotope effects the main model script must set `isotopes=True`, the species file must define isotope species, and the reaction file must define isotope effects (you also need to update the plot file). A full example is available in the `examples/velde_et_al_2016/with_isotopes/` directory. The below snippets outline the basic steps. 
 
-In the species file we have to add basic information about the isotope system we are using, a boundary condition for the isotope ratio, and we need to define that sulfate will have $\ce{^{32}S}$ as isotope of the element S
+In the species file we have to add basic information about the isotope system we are using, a boundary condition for the isotope ratio, and we need to define that sulfate will have $\ce{^{32}S}$  as isotope of the element S
 
-```jupyter-python
-isotope_standards: dict = {
-    "d34S": {
-        "element": "S",
-        "standard": "VCDT",
-        "ratio": 0.044162589,  # 34S / 32S
-        "unit": "mUr",
-    },
-}
-"SO4": {
-      # in addition to the previous entries above 
-      "isotopes": {"SO4_S32": "S"},
-      "bc_top": {"Dirichlet": 28.2, "d34S": 21},
-  },
-```
+    isotope_standards: dict = {
+        "d34S": {
+            "element": "S",
+            "standard": "VCDT",
+            "ratio": 0.044162589,  # 34S / 32S
+            "unit": "mUr",
+        },
+    }
+    "SO4": {
+          # in addition to the previous entries above 
+          "isotopes": {"SO4_S32": "S"},
+          "bc_top": {"Dirichlet": 28.2, "d34S": 21},
+      },
 
 Reactions without kinetic isotope effects do not need to be modified. If a reaction involves a kinetic isotope effect we add the fractionation factor (and any fractionation threshold constant) to the `kinetic_constants` dictionary in `kinetic_constants.py`, define the limiter in the standard implicit form `1.0 / (C + K)` in `limiters`, and specify which isotope and species are involved in `isotope_fractionation`. MANTIS automatically converts limiters referenced in `isotope_fractionation` into their explicit dimensionless form ($C / (C + K)$). Please note the dictionary key must follow the `species_isotope to species_isotope` pattern. Otherwise the parser will fail.
 
-```jupyter-python
-# In kinetic_constants.py:
-kinetic_constants = {
-    # ...
-    "msr_alpha": 1.07,
-    "K_SO4_alpha": "1e-3 umol/cm^3",
-}
-
-# In reactions.py:
-limiters = {
-    # ...
-    "SO4_alpha": "1.0 / (c.SO4 + K_SO4_alpha)",
-}
-{
-        "reaction_name": "sulfate_reduction",
-        "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
-        "k_value_name": "POC_fast",
-        "limiters": ["SO4"],
-        "inhibitors": ["O2", "Fe3_diss_red"],
-        "isotope_fractionation": {
-            "SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]
+    # In kinetic_constants.py:
+    kinetic_constants = {
+        # ...
+        "msr_alpha": 1.07,
+        "K_SO4_alpha": "1e-3 umol/cm^3",
+    }
+    
+    # In reactions.py:
+    limiters = {
+        # ...
+        "SO4_alpha": "1.0 / (c.SO4 + K_SO4_alpha)",
+    }
+    {
+            "reaction_name": "sulfate_reduction",
+            "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
+            "k_value_name": "POC_fast",
+            "limiters": ["SO4"],
+            "inhibitors": ["O2", "Fe3_diss_red"],
+            "isotope_fractionation": {
+                "SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]
+            },
         },
-    },
-```
 
 Since a species can have more than one isotope system (e.g., sulfate has sulfur and oxygen), we must explicitly state which isotopes participate in a reaction, and, in case they involve a kinetic isotope effect, include that as well. MANTIS automatically maps balanced carbonate products (`CO2`, `HCO3-`, `CO3^2-`) to `DIC` and derives their carbon isotope coupling (`"DIC": "DIC_C12"`). The below example is from `examples/velde_et_al_2016/with_isotopes_CaCO_dissolution`
 
-```jupyter-python
-{
-        "reaction_name": "sulfate_reduction_slow",
-        "reaction": "2 POC_slow + SO4^2- -> 2 HCO3- + HS- + H+",
-        "k_value_name": "POC_slow",
-        "limiters": ["SO4"],
-        "inhibitors": ["O2", "Fe3_diss_red"],
-        "isotope_species": {
-            "SO4": "SO4_S32",
-            "H2S_tot": "H2S_tot_S32",
-            "POC_slow": "POC_slow_C12",
-            "DIC": "DIC_C12",
-        },
-        "isotope_fractionation": {
-            "SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]
-        },
-```
+    {
+            "reaction_name": "sulfate_reduction_slow",
+            "reaction": "2 POC_slow + SO4^2- -> 2 HCO3- + HS- + H+",
+            "k_value_name": "POC_slow",
+            "limiters": ["SO4"],
+            "inhibitors": ["O2", "Fe3_diss_red"],
+            "isotope_species": {
+                "SO4": "SO4_S32",
+                "H2S_tot": "H2S_tot_S32",
+                "POC_slow": "POC_slow_C12",
+                "DIC": "DIC_C12",
+            },
+            "isotope_fractionation": {
+                "SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]
+            },
 
 
 ## Sorption & Speciation
@@ -171,9 +165,13 @@ When declaring a species in `species.py`, the `phase` attribute controls its phy
 
 Because a lumped pool resides partially in the pore fluid and partially in the solid sediment, you must specify which physical volume its concentration represents. This is controlled by the `basis` keyword in `species.py`:
 
--   `"basis": "porewater"` (or `"liquid"`): The lumped concentration is expressed per unit volume of porewater ($\text{mol} \cdot \text{m}^{-3}_{\text{pw}}$, equivalent to $\text{mmol/L}$ or $\text{mM}$). This is the standard convention when comparing model results directly to porewater geochemical data or benchmarks like Du (2023). MANTIS automatically uses the porewater porosity ($\phi_{\text{eff}} = \phi$) in the time-derivative and transport terms: $$C_{\text{total}} = C_{\text{dis}} + \frac{1 - \phi}{\phi} C_{\text{sorb}}$$
+-   `"basis": "porewater"` (or `"liquid"`):
+    The lumped concentration is expressed per unit volume of porewater ($\text{mol} \cdot \text{m}^{-3}_{\text{pw}}$, equivalent to $\text{mmol/L}$ or $\text{mM}$). This is the standard convention when comparing model results directly to porewater geochemical data or benchmarks like Du (2023). MANTIS automatically uses the porewater porosity ($\phi_{\text{eff}} = \phi$) in the time-derivative and transport terms:
+    $$C_{\text{total}} = C_{\text{dis}} + \frac{1 - \phi}{\phi} C_{\text{sorb}}$$
 
--   `"basis": "solid"` (default if omitted): The lumped concentration is expressed per unit volume of dry solid sediment ($\text{mol} \cdot \text{m}^{-3}_{\text{solid}}$). This convention is typically used when the species is predominantly solid-bound (e.g., in Velde et al., 2016, where $>99\%$ of ferrous iron is sorbed). MANTIS uses the solid volume fraction ($\phi_{\text{eff}} = 1 - \phi$): $$C_{\text{total, solid}} = C_{\text{sorb}} + \frac{\phi}{1 - \phi} C_{\text{dis}}$$
+-   `"basis": "solid"` (default if omitted):
+    The lumped concentration is expressed per unit volume of dry solid sediment ($\text{mol} \cdot \text{m}^{-3}_{\text{solid}}$). This convention is typically used when the species is predominantly solid-bound (e.g., in Velde et al., 2016, where $>99\%$ of ferrous iron is sorbed). MANTIS uses the solid volume fraction ($\phi_{\text{eff}} = 1 - \phi$):
+    $$C_{\text{total, solid}} = C_{\text{sorb}} + \frac{\phi}{1 - \phi} C_{\text{dis}}$$
 
 
 ### How MANTIS Handles Mixed-Phase Transport and Bioturbation
@@ -203,97 +201,93 @@ This dynamic partitioning has crucial physical consequences:
 
 The mantis solver handles fast sorption/desorption reactions natively (see, e.g., `examples/~velde_et_al_2016/fe2_explicit`, bit sometimes it can advantageous to declare a lumped species rather than explicitly modeling the instantaneous sorption/desorption reactions. Here is an example of defining a lumped ferrous iron pool ($\text{Fe}^{2+}_{\text{total}}$) on a porewater basis, along with its diagnostic dissolved and sorbed sub-species:
 
-```jupyter-python
-species = {
-    # -------------------------------------------------------------------------
-    # 1. Primary Lumped Transport Variable (Porewater Basis)
-    # -------------------------------------------------------------------------
-    "Fe2_total": {
-        "phase": "mixed",
-        "basis": "porewater",                   # Tracked in mol/m^3 porewater (mM)
-        "include": True,                        # Primary PDE state variable
-        "formula": "Fe^2+",
-        "diff_coeff_function": "diff_coeff",
-        "diffusion": {"m0": 3.31, "m1": 0.150}, # Molecular diffusion of dissolved Fe2+
-        "bc_top": {"Dirichlet": "5.46e-5 mmol/l"},
-        "prefill": True,
-    },
-
-    # -------------------------------------------------------------------------
-    # 2. Diagnostic Equilibrium Sub-Species (Non-Transported)
-    # -------------------------------------------------------------------------
-    # Free dissolved Fe2+ that drives mineral precipitation (e.g., FeS precipitation)
-    "Fe2_liq": {
-        "phase": "liquid",
-        "include": False,                       # Derived algebraically; not a primary PDE
-        "formula": "Fe^2+",
-        "alias_of": "Fe2_total.dissolved",
-    },
-
-    # Surface-adsorbed iron bound to solid particles
-    "Fe2_ads": {
-        "phase": "solid",
-        "include": False,
-        "formula": "Fe^2+",
-        "alias_of": "Fe2_total.sorbed",
-    },
-}
-
-# -----------------------------------------------------------------------------
-# Speciation and Phase Partitioning Block
-# -----------------------------------------------------------------------------
-speciation = {
-    "iron_sorption": {
-        "type": "partition",
-        "primary": "Fe2_total",
-        "fractions": {
-            # Fraction dissolved in porewater vs. adsorbed to solid POC:
-            # f_dis = 1 / (1 + K_ads * [POC] * (1 - phi) / phi)
-            "dissolved": "fe2_dis_frac",
-            "sorbed": "1.0 - fe2_dis_frac",
+    species = {
+        # -------------------------------------------------------------------------
+        # 1. Primary Lumped Transport Variable (Porewater Basis)
+        # -------------------------------------------------------------------------
+        "Fe2_total": {
+            "phase": "mixed",
+            "basis": "porewater",                   # Tracked in mol/m^3 porewater (mM)
+            "include": True,                        # Primary PDE state variable
+            "formula": "Fe^2+",
+            "diff_coeff_function": "diff_coeff",
+            "diffusion": {"m0": 3.31, "m1": 0.150}, # Molecular diffusion of dissolved Fe2+
+            "bc_top": {"Dirichlet": "5.46e-5 mmol/l"},
+            "prefill": True,
         },
-        "species": {
-            "Fe2_liq": {"phase": "liquid", "fraction": "fe2_dis_frac"},
-            "Fe2_ads": {"phase": "solid", "fraction": "1.0 - fe2_dis_frac"},
+    
+        # -------------------------------------------------------------------------
+        # 2. Diagnostic Equilibrium Sub-Species (Non-Transported)
+        # -------------------------------------------------------------------------
+        # Free dissolved Fe2+ that drives mineral precipitation (e.g., FeS precipitation)
+        "Fe2_liq": {
+            "phase": "liquid",
+            "include": False,                       # Derived algebraically; not a primary PDE
+            "formula": "Fe^2+",
+            "alias_of": "Fe2_total.dissolved",
         },
-    },
-}
-```
+    
+        # Surface-adsorbed iron bound to solid particles
+        "Fe2_ads": {
+            "phase": "solid",
+            "include": False,
+            "formula": "Fe^2+",
+            "alias_of": "Fe2_total.sorbed",
+        },
+    }
+    
+    # -----------------------------------------------------------------------------
+    # Speciation and Phase Partitioning Block
+    # -----------------------------------------------------------------------------
+    speciation = {
+        "iron_sorption": {
+            "type": "partition",
+            "primary": "Fe2_total",
+            "fractions": {
+                # Fraction dissolved in porewater vs. adsorbed to solid POC:
+                # f_dis = 1 / (1 + K_ads * [POC] * (1 - phi) / phi)
+                "dissolved": "fe2_dis_frac",
+                "sorbed": "1.0 - fe2_dis_frac",
+            },
+            "species": {
+                "Fe2_liq": {"phase": "liquid", "fraction": "fe2_dis_frac"},
+                "Fe2_ads": {"phase": "solid", "fraction": "1.0 - fe2_dis_frac"},
+            },
+        },
+    }
 
-In reaction equations (in `reactions.py`), you can use the diagnostic species in canonical charge-balanced form (e.g., `Fe2_liq + HS- <-> FeS + H+`) so that precipitation and dissolution respond specifically to the active free dissolved solute concentrations, while MANTIS conserves mass across the total lumped pool and projects proton/alkalinity effects automatically. The model code in `examples/velde_et_al_2016/no_isotopes/` contains an example of how to use this in a model.
+In reaction equations (in `reactions.py`), you can use the diagnostic species in canonical charge-balanced form (e.g., `Fe2_liq + HS- <-> FeS + H+`) so that precipitation and dissolution respond specifically to the active free dissolved solute concentrations, while MANTIS conserves mass across the total lumped pool and projects proton/alkalinity effects automatically. The model code in `examples/velde_et_al_2016/no_isotopes/` contains an example of how to use this in a model. 
 
 
 ## Speciation and Equilibrium Isotope Effects
 
-Some species, e.g., H<sub>2</sub>S exist in different forms depending on pH (\ce{H<sub>2</sub>S <-> HS- + H+}), which may also include an equilibrium isotope effect. The below example shows the pH dependent speciation of H<sub>2</sub>S and the associated fractionation. The full code is in the species file in `examples/velde_et_al_2016/with_isotopes/` . Note that in this model, H<sub>2</sub>S is called `H2S_tot`
+Some species, e.g., H<sub>2</sub>S exist in different forms depending on pH (\ce{H<sub>2</sub>S <-> HS- + H+}), which may also include an equilibrium isotope effect. The below example shows the pH dependent speciation of H<sub>2</sub>S and the associated fractionation. The full code is in the species file in `examples/velde_et_al_2016/with_isotopes/` . Note that in this model, H<sub>2</sub>S is called `H2S_tot` 
 
-```jupyter-python
-speciation = {
-    "sulfide_acid_base": {
-        "type": "acid_base",
-        "primary": "H2S_tot",
-        "constants": {"pKa1": 7.0},
-        "equilibrium_fractionation": {
-            "standard": "d34S",
-            "alpha": {"H2S_S32_to_HS_S32": 0.99991542},
-        },
-        "species": {
-            "HS": {
-                "phase": "liquid",
-                "fraction": "Ka1 / (Hplus + Ka1)",
-                "include_in_TA": 1.0,
-                "isotopes": {"HS_S32": "S"},
+    speciation = {
+        "sulfide_acid_base": {
+            "type": "acid_base",
+            "primary": "H2S_tot",
+            "constants": {"pKa1": 7.0},
+            "equilibrium_fractionation": {
+                "standard": "d34S",
+                "alpha": {"H2S_S32_to_HS_S32": 0.99991542},
             },
-            "H2S": {
-                "phase": "liquid",
-                "fraction": "Hplus / (Hplus + Ka1)",
-                "isotopes": {"H2S_S32": "S"},
+            "species": {
+                "HS": {
+                    "phase": "liquid",
+                    "fraction": "Ka1 / (Hplus + Ka1)",
+                    "include_in_TA": 1.0,
+                    "isotopes": {"HS_S32": "S"},
+                },
+                "H2S": {
+                    "phase": "liquid",
+                    "fraction": "Hplus / (Hplus + Ka1)",
+                    "isotopes": {"H2S_S32": "S"},
+                },
             },
         },
-    },
-```
 
-The example in `examples/chromatographic_fractionation` shows how to set up equilibrium fractionation effects between a sorbed and liquid phase like $\ce{Fe2+}$
+The example in `examples/chromatographic_fractionation` shows how to set up equilibrium fractionation effects between a sorbed and liquid phase like $\ce{Fe2+}$ 
 
 
 ## Dynamic pH and Carbonate Chemistry
@@ -302,15 +296,13 @@ Mantis solves the transport equations for Dissolved Inorganic Carbon (`DIC`) and
 
 Crucially, **you never write `TA` or `DIC` in reaction equations**. Instead, every reaction is written in **canonical, element- and charge-balanced form**, and MANTIS automatically validates conservation and translates each reaction linearly into `DIC` and `TA` space:
 
-```jupyter-python
-{
-    "reaction_name": "iron_reduction_poc",
-    # Validated & translated automatically -> POC + 4 FeOOH -> 4 Fe2_total + DIC + 8 TA
-    "reaction": "POC + 4 FeOOH + 7 H+ -> 4 Fe2_total + HCO3- + 6 H2O",
-    "k_value_name": "k_POC",
-    "limiters": ["FeOOH"],
-}
-```
+    {
+        "reaction_name": "iron_reduction_poc",
+        # Validated & translated automatically -> POC + 4 FeOOH -> 4 Fe2_total + DIC + 8 TA
+        "reaction": "POC + 4 FeOOH + 7 H+ -> 4 Fe2_total + HCO3- + 6 H2O",
+        "k_value_name": "k_POC",
+        "limiters": ["FeOOH"],
+    }
 
 Similarly, writing `2 POC + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O` or `2 POC + SO4^2- -> 2 HCO3- + HS- + H+` produces the exact same `+2 DIC, +2 TA` transport projection! Common balancing species (`H2O`, `H+`, `OH-`, `CO2`, `H2CO3`, `HCO3-`, `CO3^2-`, `N2`, `H2`, `S0`) are built in and do not need dummy `"include": False` declarations in `species.py`.
 
@@ -323,72 +315,71 @@ MANTIS organizes pH and carbonate chemistry into three progressive setup tiers i
 2.  **Dynamic pH without $\text{CaCO}_3$ minerals (Tier 2, e.g. `examples/SimpleFe/`)**: Declare `"carbonate_system"` inside `speciation` and provide boundary controls such as `"bc_top": {"DIC": 2.345, "pH": 7.59}`. MANTIS automatically synthesizes `DIC`, `TA`, `CO2`, `H2CO3`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly customized in `species`, and optionally enables seawater borate (`"include_borate": True`). Because `adjust_omega` defaults to `False`, `Ca2` is **not** required unless used in mineral reactions.
 3.  **Full carbonate mineral diagenesis (Tier 3, e.g. `examples/Luff_and_Wallmann_2003/`)**: Add dissolved `Ca2` (`"formula": "Ca^2+"`) and mineral phases (`Calcite`, `Aragonite`, `CaCO3`), and optionally set `"adjust_omega": True` inside `carbonate_system` if you want overlying bottom-water chemistry adjusted to $\Omega_{\text{calcite}} = 1$:
 
-```jupyter-python
-# Marine Carbonate System Speciation (DIC + TA -> CO2, HCO3, CO3, Hplus, OH, pH)
-"carbonate_system": {
-    "type": "carbonate_system",
-    "bc_top": {"DIC": 2.345, "pH": 7.59},  # Any two of DIC, TA, pH
-    # "bc_bot": {"DIC": ..., "TA": ...},   # Optional; defaults to zero-gradient Neumann
-    "pressure": 50.0,         # 500 m water depth (~50 bar hydrostatic pressure)
-    "salinity": 35.0,         # 35 PSU bottom water salinity
-    "adjust_omega": False,    # Default: False (retain exact boundary values unless opted in)
-    "water_ionization": True, # Default: True (includes Kw, H+, and OH-)
-    "include_borate": False,  # Set True to auto-synthesize seawater TBOH4
-    "ph_scale": "free",
-},
-```
+    # Marine Carbonate System Speciation (DIC + TA -> CO2, HCO3, CO3, Hplus, OH, pH)
+    "carbonate_system": {
+        "type": "carbonate_system",
+        "bc_top": {"DIC": 2.345, "pH": 7.59},  # Any two of DIC, TA, pH
+        # "bc_bot": {"DIC": ..., "TA": ...},   # Optional; defaults to zero-gradient Neumann
+        "pressure": 50.0,         # 500 m water depth (~50 bar hydrostatic pressure)
+        "salinity": 35.0,         # 35 PSU bottom water salinity
+        "adjust_omega": False,    # Default: False (retain exact boundary values unless opted in)
+        "water_ionization": True, # Default: True (includes Kw, H+, and OH-)
+        "include_borate": False,  # Set True to auto-synthesize seawater TBOH4
+        "ph_scale": "free",
+    },
 
 MANTIS solves the generalized multi-acid alkalinity equilibrium iteratively across water ($K_w$), carbonate species, and any active `acid_base` contributors whose `include_in_TA` satisfies Dickson&rsquo;s zero-level-of-protons conservation rule ($\text{include\_in\_TA} + z = \text{const}$). Built-in thermodynamic `"preset"` (`"sulfide"`, `"borate"`, `"ammonium"`, `"phosphate"`, `"silicate"`) and `"pKa"` shorthands automatically compute salinity/temperature/pressure-dependent $pK$ constants and valid `include_in_TA` factors:
 
-```jupyter-python
-"sulfide_acid_base": {
-    "type": "acid_base",
-    "primary": "H2S_tot",
-    "preset": "sulfide",  # Auto-populates H2S/HS- formulas, fractions, include_in_TA=1.0, and diffusions
-},
-# Or explicitly with custom constants:
-"ammonium_acid_base": {
-    "type": "acid_base",
-    "primary": "NH4_tot",
-    "preset": "ammonium",
-    "pKa": 9.25,
-},
-```
+    "sulfide_acid_base": {
+        "type": "acid_base",
+        "primary": "H2S_tot",
+        "preset": "sulfide",  # Auto-populates H2S/HS- formulas, fractions, include_in_TA=1.0, and diffusions
+    },
+    # Or explicitly with custom constants:
+    "ammonium_acid_base": {
+        "type": "acid_base",
+        "primary": "NH4_tot",
+        "preset": "ammonium",
+        "pKa": 9.25,
+    },
 
 
 ### Species-Resolved Diffusive Fluxes
 
-Although MANTIS transports conserved totals (`DIC`, `TA`, `H2S_tot`, `TBOH4`) rather than separate PDEs for every individual aqueous species, by default (`species_resolved_diffusion=True` in `model.configure()`) it evaluates the diffusive flux of every speciated component as the stoichiometric sum of its individual equilibrium sub-species fluxes (including fast-diffusing \ce{H+} and \ce{OH-} when water ionization is active): $$ J_{\text{diff}, X} = -\phi \sum_j \alpha_{X, j}\,(D_j + D_b)\,\frac{\partial C_j}{\partial z} $$ This prevents fast-diffusing ions such as \ce{HS-}, \ce{OH-}, or \ce{CO2} from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>\ce{HCO3-}</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly overridden in `species.py`. For any custom `acid_base` system, you can attach an optional `"diffusion"` recipe directly inside each sub-species definition alongside `"formula"` and `"include_in_TA"`:
+Although MANTIS transports conserved totals (`DIC`, `TA`, `H2S_tot`, `TBOH4`) rather than separate PDEs for every individual aqueous species, by default (`species_resolved_diffusion=True` in `model.configure()`) it evaluates the diffusive flux of every speciated component as the stoichiometric sum of its individual equilibrium sub-species fluxes (including fast-diffusing \ce{H+} and \ce{OH-} when water ionization is active):
+$$
+J_{\text{diff}, X} = -\phi \sum_j \alpha_{X, j}\,(D_j + D_b)\,\frac{\partial C_j}{\partial z}
+$$
+This prevents fast-diffusing ions such as \ce{HS-}, \ce{OH-}, or \ce{CO2} from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>\ce{HCO3-}</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly overridden in `species.py`. For any custom `acid_base` system, you can attach an optional `"diffusion"` recipe directly inside each sub-species definition alongside `"formula"` and `"include_in_TA"`:
 
-```jupyter-python
-"borate_acid_base": {
-    "type": "acid_base",
-    "primary": "TBOH4",
-    "constants": {"pKB": 8.8160},
-    "species": {
-        "BOH4": {
-            "phase": "liquid",
-            "formula": "B(OH)4-",
-            "fraction": "KB / (Hplus + KB)",
-            "include_in_TA": 1.0,
-            "diffusion": {"m0": 5.04, "m1": 0.205},
-        },
-        "BOH3": {
-            "phase": "liquid",
-            "formula": "B(OH)3",
-            "fraction": "Hplus / (Hplus + KB)",
-            "diffusion": {"m0": 5.60, "m1": 0.228},
+    "borate_acid_base": {
+        "type": "acid_base",
+        "primary": "TBOH4",
+        "constants": {"pKB": 8.8160},
+        "species": {
+            "BOH4": {
+                "phase": "liquid",
+                "formula": "B(OH)4-",
+                "fraction": "KB / (Hplus + KB)",
+                "include_in_TA": 1.0,
+                "diffusion": {"m0": 5.04, "m1": 0.205},
+            },
+            "BOH3": {
+                "phase": "liquid",
+                "formula": "B(OH)3",
+                "fraction": "Hplus / (Hplus + KB)",
+                "diffusion": {"m0": 5.60, "m1": 0.228},
+            },
         },
     },
-},
-```
 
 You can opt out and revert to legacy single-diffusivity lumped transport by passing `species_resolved_diffusion=False` to `model.configure()`. The Du (2023) `SimpleFe` model (`examples/SimpleFe/`) and `examples/Luff_and_Wallmann_2003/` show multi-acid `TA` coupling and iron speciation in practice.
 
 
 ## Adding CaCO<sub>3</sub> and Reversible Mineral Equilibria
 
-In diagenetic models, authigenic minerals such as iron monosulfide (\ce{FeS}) and calcium carbonate (\ce{CaCO3}, e.g. calcite or aragonite) undergo reversible precipitation and dissolution governed by the porewater saturation state: $$ \Omega = \frac{\text{IAP}}{K'_{sp}} \qquad \left(\text{e.g., } \Omega_{\text{calcite}} = \frac{[\ce{Ca^2+}][\ce{CO3^2-}]}{K'_{sp,\text{calcite}}}\right) $$
+In diagenetic models, authigenic minerals such as iron monosulfide (\ce{FeS}) and calcium carbonate (\ce{CaCO3}, e.g. calcite or aragonite) undergo reversible precipitation and dissolution governed by the porewater saturation state:
+$$ \Omega = \frac{\text{IAP}}{K'_{sp}} \qquad \left(\text{e.g., } \Omega_{\text{calcite}} = \frac{[\ce{Ca^2+}][\ce{CO3^2-}]}{K'_{sp,\text{calcite}}}\right) $$
 
 
 ### Single-Line Reversible Saturation Syntax (`<->`)
@@ -399,57 +390,54 @@ MANTIS supports a unified single-line reversible syntax (`<->` or `<=>`) for min
 2.  Asymmetric rate laws: precipitation is zero-order in mineral mass ($R_{\text{prec}} = k_{\text{prec}} \max(\Omega - 1, 0)$) while dissolution is first-order in the solid mineral ($R_{\text{diss}} = k_{\text{diss}} [\text{Mineral}] \max(1 - \Omega, 0)$).
 3.  Canonical projection onto transport variables (e.g., `Ca^2+ + CO3^2- <-> Calcite` automatically projects to `Ca2 + DIC + 2 TA <-> Calcite`).
 
-```jupyter-python
-reactions = [
-    # FeS equilibrium: Fe2_liq + HS- <-> FeS + H+ (with C1 smoothing around Omega = 1)
-    {
-        "reaction_name": "FeS_precipitation_dissolution",
-        "reaction": "Fe2_liq + HS- <-> FeS + H+",
-        "k_value_name": {
-            "precipitation": "FeS_isp",
-            "dissolution": "FeS_isd",
-            "equilibrium": "FeS_sp",
+    reactions = [
+        # FeS equilibrium: Fe2_liq + HS- <-> FeS + H+ (with C1 smoothing around Omega = 1)
+        {
+            "reaction_name": "FeS_precipitation_dissolution",
+            "reaction": "Fe2_liq + HS- <-> FeS + H+",
+            "k_value_name": {
+                "precipitation": "FeS_isp",
+                "dissolution": "FeS_isd",
+                "equilibrium": "FeS_sp",
+            },
         },
-    },
-
-    # Calcite equilibrium: sharp Omega = 1 transition (smooth_epsilon=0.0) using built-in Ksp_calcite
-    {
-        "reaction_name": "calcite_precipitation_dissolution",
-        "reaction": "Ca^2+ + CO3^2- <-> Calcite",
-        "k_value_name": {
-            "precipitation": "k_calcite_precip",
-            "dissolution": "k_calcite_diss",
-            "equilibrium": "Ksp_calcite",   # Or "Ksp_aragonite" for aragonite
+    
+        # Calcite equilibrium: sharp Omega = 1 transition (smooth_epsilon=0.0) using built-in Ksp_calcite
+        {
+            "reaction_name": "calcite_precipitation_dissolution",
+            "reaction": "Ca^2+ + CO3^2- <-> Calcite",
+            "k_value_name": {
+                "precipitation": "k_calcite_precip",
+                "dissolution": "k_calcite_diss",
+                "equilibrium": "Ksp_calcite",   # Or "Ksp_aragonite" for aragonite
+            },
+            "smooth_epsilon": 0.0,
         },
-        "smooth_epsilon": 0.0,
-    },
-]
-```
+    ]
 
 If a model requires custom nonlinear saturation exponents or separate limiters (such as a specific inhibition factor or zero-order dissolution kinetics), you can still split precipitation and dissolution into two directional `->` reactions with `reaction_order: 0` or `1`:
 
-```jupyter-python
-limiters = {
-    "calcite_precip_limiter": "np.maximum((c.Ca2 * c.CO3) / (mp.Ksp_calcite + 1e-30) - 1.0, 0.0)",
-    "calcite_diss_limiter": "np.maximum(1.0 - (c.Ca2 * c.CO3) / (mp.Ksp_calcite + 1e-30), 0.0)",
-}
-
-reactions = [
-    {
-        "reaction_name": "calcite_precipitation",
-        "reaction": "Ca^2+ + CO3^2- -> Calcite",
-        "k_value_name": "k_calcite_precip",
-        "limiters": ["calcite_precip_limiter"],
-        "reaction_order": 0,  # Zero-order in Calcite
-    },
-    {
-        "reaction_name": "calcite_dissolution",
-        "reaction": "Calcite -> Ca^2+ + CO3^2-",
-        "k_value_name": "k_calcite_diss",
-        "limiters": ["calcite_diss_limiter"],
-        "reaction_order": 1,  # First-order in Calcite
-    },
-]
-```
+    limiters = {
+        "calcite_precip_limiter": "np.maximum((c.Ca2 * c.CO3) / (mp.Ksp_calcite + 1e-30) - 1.0, 0.0)",
+        "calcite_diss_limiter": "np.maximum(1.0 - (c.Ca2 * c.CO3) / (mp.Ksp_calcite + 1e-30), 0.0)",
+    }
+    
+    reactions = [
+        {
+            "reaction_name": "calcite_precipitation",
+            "reaction": "Ca^2+ + CO3^2- -> Calcite",
+            "k_value_name": "k_calcite_precip",
+            "limiters": ["calcite_precip_limiter"],
+            "reaction_order": 0,  # Zero-order in Calcite
+        },
+        {
+            "reaction_name": "calcite_dissolution",
+            "reaction": "Calcite -> Ca^2+ + CO3^2-",
+            "k_value_name": "k_calcite_diss",
+            "limiters": ["calcite_diss_limiter"],
+            "reaction_order": 1,  # First-order in Calcite
+        },
+    ]
 
 A working example of full carbonate mineral diagenesis using canonical single-line `<->` equilibria is in `examples/Luff_and_Wallmann_2003` (and with C/S isotopes in `examples/velde_et_al_2016/with_isotopes_CaCO_dissolution`).
+

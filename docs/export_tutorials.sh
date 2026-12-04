@@ -23,7 +23,7 @@ for org_file in "${files_to_export[@]}"; do
     base_file="$(basename "$org_file")"
     if [ -f "$base_file" ]; then
         echo "Exporting $base_file ..."
-        emacsclient -e "(progn (switch-to-buffer (find-file-noselect \"$base_file\")) (end-of-buffer) (org-gfm-export-to-markdown) (kill-buffer))"
+        emacsclient -e "(progn (switch-to-buffer (find-file-noselect \"$base_file\")) (end-of-buffer) (org-ref-export-to-md) (kill-buffer))"
     else
         echo "Warning: $base_file not found in $SCRIPT_DIR"
     fi

@@ -1,29 +1,23 @@
+
+
 # Installation
 
-Note: The video backend requires a working ffmpeg installation but ffmpeg will not be installed by the installation scripts. Further, the ffmpeg integration has only been tested under Linux. Using this with Windows or MacOS may, or may not work. However, Mantis works just fine if ffmpeg is not installed.
+Note: The video backend requires a working ffmpeg installation but ffmpeg will not be installed by the installation scripts. Further, the ffmpeg integration has only been tested under Linux. Using this with Windows or MacOS may, or may not work.  However, Mantis works just fine if ffmpeg is not installed. 
 
 
 ## pip
 
-```sh
-pip install mantis-rtm
-```
+    pip install mantis-rtm
 
 
 ## conda
 
 Currently waiting on coda-forge
 
-```sh
-
-```
-
 
 ## Installing the examples
 
-```sh
-mantis_create_examples.py
-```
+    mantis_create_examples.py
 
 
 # Running your first model
@@ -33,16 +27,15 @@ After creating the example directory, go to `./examples/start_here/basic_transpo
 
 ## Model structure
 
-A typical MANTIS project directory contains five primary configuration files, alongside the master run script:
+A typical MANTIS project directory contains five primary configuration
+files, alongside the master run script:
 
-```
-./basic_transport_reaction/
-├── species.py           <- Who lives in the sediment? (chemical species, phases, diffusion, BCs)
-├── reactions.py         <- What reactions happen? (stoichiometry, kinetics, limiters)
-├── kinetic_constants.py <- How fast do reactions happen? (rate constants, half-saturation values)
-├── plot_layout.py       <- How should the profiles look? (panels, colors, geochemist units like wt%)
-└── run_model.py         <- Master driver script (sediment accumulation rate, depth, duration)
-```
+    ./basic_transport_reaction/
+    ├── species.py           <- Who lives in the sediment? (chemical species, phases, diffusion, BCs)
+    ├── reactions.py         <- What reactions happen? (stoichiometry, kinetics, limiters)
+    ├── kinetic_constants.py <- How fast do reactions happen? (rate constants, half-saturation values)
+    ├── plot_layout.py       <- How should the profiles look? (panels, colors, geochemist units like wt%)
+    └── run_model.py         <- Master driver script (sediment accumulation rate, depth, duration)
 
 When you execute `python run_model.py`, MANTIS automatically detects these files, ensures the underlying equation system is up to date, solves the time evolution of the sediment column, and produces your outputs:
 
@@ -56,44 +49,42 @@ When you execute `python run_model.py`, MANTIS automatically detects these files
 
 The model definition is straightforward, importing the libraries an wrapping an `if __name__ == "__main__":` block, and then defining some basic parameters:
 
-```jupyter-python
-from mantis import DiageneticModel
-from mantis.diff_lib import get_total_delta
-
-if __name__ == "__main__":
-    model = DiageneticModel(
-        reactions="reactions.py",
-        equations="equations.py",
-        constants="kinetic_constants.py",
-        layout="plot_layout.py",
-    )
-
-    # 2. Configure environmental and run parameters
-    model.configure(
-        grid_setup=[  # start, stop, start_dz, stop_dz
-            ["0 cm", "100 cm", "2 mm", "2 mm"],
-        ],
-        t_end="2 kyr", # max run time 
-        dt_max="1 year", # max dt 
-        temp=[10.0, 10.1], # temperature field (required)
-        salinity=35.0, # bottom-water salinity in PSU (required; 0.0 for freshwater)
-        pressure=1.013, # SWI total pressure in bar (required)
-        w="0.2 cm/yr", # sedimentation rate 
-        phi=0.8, # porosity 
-    )
-
-    # Allow CLI argument overrides (e.g. --video, --solver-tol)
-    model.parse_cli_args()
-
-    # 3. Run simulation
-    result = model.run()
-
-    # 4. Save results & render summary plot
-    df, fqfn = result.save_csv()
-    # result.save_state() optional 
-
-    result.plot_summary()
-```
+    from mantis import DiageneticModel
+    from mantis.diff_lib import get_total_delta
+    
+    if __name__ == "__main__":
+        model = DiageneticModel(
+            reactions="reactions.py",
+            equations="equations.py",
+            constants="kinetic_constants.py",
+            layout="plot_layout.py",
+        )
+    
+        # 2. Configure environmental and run parameters
+        model.configure(
+            grid_setup=[  # start, stop, start_dz, stop_dz
+                ["0 cm", "100 cm", "2 mm", "2 mm"],
+            ],
+            t_end="2 kyr", # max run time 
+            dt_max="1 year", # max dt 
+            temp=[10.0, 10.1], # temperature field (required)
+            salinity=35.0, # bottom-water salinity in PSU (required; 0.0 for freshwater)
+            pressure=1.013, # SWI total pressure in bar (required)
+            w="0.2 cm/yr", # sedimentation rate 
+            phi=0.8, # porosity 
+        )
+    
+        # Allow CLI argument overrides (e.g. --video, --solver-tol)
+        model.parse_cli_args()
+    
+        # 3. Run simulation
+        result = model.run()
+    
+        # 4. Save results & render summary plot
+        df, fqfn = result.save_csv()
+        # result.save_state() optional 
+    
+        result.plot_summary()
 
 
 ### Defining the species that participate in the model
@@ -102,82 +93,77 @@ The species file contains all the information we need to know about a species. T
 
 **Built-in balancing species:** Common reaction-balancing species—water (`H2O`), protons/hydroxide (`H+`, `OH-`), carbonate species (`CO2`, `H2CO3`, `HCO3-`, `CO3^2-`), and inert end-products (`N2`, `H2`, `S0`)—are built into MANTIS. You **do not** need to add dummy `"include": False` entries for them in `species.py` simply to make your chemical equations balance (and `H2O` itself is optional when a reaction balances modulo water, though writing it explicitly is good practice).
 
-```jupyter-python
-
-species = {
-    # Solid species
-    "POC": {
-        "phase": "solid",
-        "include": True,
-        "formula": "CH2O",
-        "diffusion": None,
-        "bc_top": {"Robin": "3065 umol/(cm^2 * yr)"},
-    },
-    # -------------------------------------------------------------------------
-    # Dissolved Liquid Species
-    # -------------------------------------------------------------------------
-    "SO4": {
-        "phase": "liquid",
-        "include": True,
-        "formula": "SO4^2-",
-        "diff_coeff_function": "diff_coeff",
-        "diffusion": {"m0": 4.88, "m1": 0.232},
-        "bc_top": {"Dirichlet": 28.2},
-        "prefill": True,
-    },
-    "H2S_tot": {
-        "phase": "liquid",
-        "include": True,
-        "formula": "H2S",
-        "diff_coeff_function": "diff_coeff",
-        "diffusion": {"m0": 10.4, "m1": 0.273},
-        "bc_top": {"Dirichlet": 0.0},
-    },
-}
-```
+    
+    species = {
+        # Solid species
+        "POC": {
+            "phase": "solid",
+            "include": True,
+            "formula": "CH2O",
+            "diffusion": None,
+            "bc_top": {"Robin": "3065 umol/(cm^2 * yr)"},
+        },
+        # -------------------------------------------------------------------------
+        # Dissolved Liquid Species
+        # -------------------------------------------------------------------------
+        "SO4": {
+            "phase": "liquid",
+            "include": True,
+            "formula": "SO4^2-",
+            "diff_coeff_function": "diff_coeff",
+            "diffusion": {"m0": 4.88, "m1": 0.232},
+            "bc_top": {"Dirichlet": 28.2},
+            "prefill": True,
+        },
+        "H2S_tot": {
+            "phase": "liquid",
+            "include": True,
+            "formula": "H2S",
+            "diff_coeff_function": "diff_coeff",
+            "diffusion": {"m0": 10.4, "m1": 0.273},
+            "bc_top": {"Dirichlet": 0.0},
+        },
+    }
 
 
 ### Defining kinetic constants
 
 Kinetic constants are defined in a `kinetic_constants` dictionary, where each value is a string specifying the magnitude and unit (e.g., `"0.001 1/year"`). MANTIS automatically converts these into internal SI units (meters, moles, seconds).
 
-In diagenesis, we typically distinguish:
+In diagenesis, we typically distinguish: 
 
-1.  **Rate Constants ($k$)**: The maximum rate of a reaction under substrate-saturated conditions (e.g., $k_{\text{POC}}$ in $\text{yr}^{-1}$ or $\text{s}^{-1}$, or mineral precipitation rates $k_{\text{prec}}$).
+1.  **Rate Constants ($k$)**: The maximum rate of a reaction under substrate-saturated
+    conditions (e.g., $k_{\text{POC}}$ in $\text{yr}^{-1}$ or $\text{s}^{-1}$, or mineral precipitation rates $k_{\text{prec}}$).
 2.  **Half-Saturation Constants ($K_m$)**: The concentration of an electron acceptor at which the microbial degradation rate reaches $50\%$ of its maximum. Lower $K_m$ means the microbe is efficient at scavenging low concentrations, e.g., $\frac{1}{C+K_m}$ (see notes in the reaction section).
 3.  **Inhibition Constants**: The threshold concentration of a more energetically favorable oxidant that shuts down a less favorable pathway (e.g., $O_2$ inhibiting iron reduction or sulfate reduction), e.g., $1 - \frac{1}{C + K_m}$ (see notes in the reaction section).
 
 **Naming convention:** Kinetic parameter names are \*arbitrary\*—the equation parser does not infer which species a constant belongs to from its name (species are determined from the reaction stoichiometry in `reactions.py`). However, every key in `kinetic_constants` must match the `k_value_name` (or limiter constant) referenced in `reactions.py`. As a best practice for readability, name rate constants after the primary species or reaction (e.g., `k_POC` or `POC`) and half-saturation or inhibition constants as `K_<species>` (e.g., `K_SO4`).
 
-```python
-kinetic_constants: dict = {
-    # Rate constant for organic matter degradation
-    "POC": "0.001 1/year",
-
-    # Monod half-saturation for microbial sulfate reduction
-    "K_SO4": "0.9 umol/cm^3",
-}
-```
+    kinetic_constants: dict = {
+        # Rate constant for organic matter degradation
+        "POC": "0.001 1/year",
+    
+        # Monod half-saturation for microbial sulfate reduction
+        "K_SO4": "0.9 umol/cm^3",
+    }
 
 
 ### Age-dependent reaction rates
 
 Organic matter reactivity decreases with depth as sediment ages and labile compounds are degraded. In MANTIS, age-dependent reaction rate constants can be defined using the built-in `sed_age` function from `mantis.diff_lib`:
 
-```python
-from mantis.diff_lib import sed_age
-
-# Configure sediment aging profile (Middelburg power law: a0=1.0 yr, a=0.21 yr^-1, b=1.22)
-age = sed_age(mode="relative", a0=1.0, a=0.21, b=1.22)
-
-kinetic_constants: dict = {
-    # 'relative' mode scales the initial rate constant by ((age + a0) / a0)^(-b):
-    "k_POC": "age * 0.01 1/year",
-
-    # Monod half-saturation for microbial sulfate reduction
-    "K_SO4": "0.9 umol/cm^3",
-}
-```
+    from mantis.diff_lib import sed_age
+    
+    # Configure sediment aging profile (Middelburg power law: a0=1.0 yr, a=0.21 yr^-1, b=1.22)
+    age = sed_age(mode="relative", a0=1.0, a=0.21, b=1.22)
+    
+    kinetic_constants: dict = {
+        # 'relative' mode scales the initial rate constant by ((age + a0) / a0)^(-b):
+        "k_POC": "age * 0.01 1/year",
+    
+        # Monod half-saturation for microbial sulfate reduction
+        "K_SO4": "0.9 umol/cm^3",
+    }
 
 Two scaling modes are supported:
 
@@ -189,7 +175,8 @@ The sediment age profile $A(z)$ is computed automatically from 1D advective-diff
 
 ### Setting up reactions
 
-Microbial sulfate reduction rates are sensitive to sulfate concentrations, so in the reactions file, we first define a limiter for `SO4`. This is followed by a list of dictionaries that define the reactions of the model. The reaction name is arbitrary, and chemical equations are written in **canonical, element- and charge-balanced form** (using declared species names from `species.py`, ionic formula shorthands such as `SO4^2-`, `HCO3-`, `CO3^2-`, `H+`, or built-in balancing species like `CO2` and `H2O`). Stoichiometric coefficients may be integers, decimals, or simple fractions (e.g., `1/2 O2`). Legacy explicit `TA` and `DIC` tokens are not used in reaction strings—MANTIS automatically validates elemental, charge, and redox conservation and projects canonical stoichiometry onto `DIC` and `TA` when carbonate chemistry is active. The kinetic constant name must exist in the kinetic constants file, and the limiters parameter will only accept values that are defined in the `limiters` dictionary. A note on limiters. The canonical form of writing a limiter is
+Microbial sulfate reduction rates are sensitive to sulfate concentrations, so in the reactions file, we first define a limiter for `SO4`. This is followed by a list of dictionaries that define the reactions of the model. The reaction name is arbitrary, and chemical equations are written in **canonical, element- and charge-balanced form** (using declared species names from `species.py`, ionic formula shorthands such as `SO4^2-`, `HCO3-`, `CO3^2-`, `H+`, or built-in balancing species like `CO2` and `H2O`). Stoichiometric coefficients may be integers, decimals, or simple fractions (e.g., `1/2 O2`). Legacy explicit `TA` and `DIC` tokens are not used in reaction strings—MANTIS automatically validates elemental, charge, and redox conservation and projects canonical stoichiometry onto `DIC` and `TA` when carbonate chemistry is active. The kinetic constant name must exist in the kinetic constants file, and the limiters parameter will only accept values that are defined in the `limiters` dictionary.
+A note on limiters. The canonical form of writing a limiter is 
 
 \begin{equation}
 \frac{[SO_4]}{[SO_4]+ K}
@@ -201,89 +188,85 @@ However, mantis exclusively uses implicit limiters:
 \frac{1}{[SO_4]+ K}
 \end{equation}
 
-```jupyter-python
-# Monod type reaction rate limiters 
-limiters = {
-    # Base implicit limiters: L_imp = 1.0 / (C + K)
-    # The parser automatically derives explicit (C * L_imp) and inhibition (K * L_imp = 1 - C * L_imp)
-    "SO4": "1.0 / (c.SO4 + K_SO4)", # where c.SO4 = sulfate concentration 
-}
-
-reactions = [
-    # -------------------------------------------------------------------------
-    # Organic Carbon Primary Respiration
-    # -------------------------------------------------------------------------
-    {
-        "reaction_name": "sulfate_reduction_slow",
-        "reaction": "2 POC + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
-        "k_value_name": "POC",
-        "limiters": ["SO4"],
-        "inhibitors": None,
-    },
-]
-```
+    # Monod type reaction rate limiters 
+    limiters = {
+        # Base implicit limiters: L_imp = 1.0 / (C + K)
+        # The parser automatically derives explicit (C * L_imp) and inhibition (K * L_imp = 1 - C * L_imp)
+        "SO4": "1.0 / (c.SO4 + K_SO4)", # where c.SO4 = sulfate concentration 
+    }
+    
+    reactions = [
+        # -------------------------------------------------------------------------
+        # Organic Carbon Primary Respiration
+        # -------------------------------------------------------------------------
+        {
+            "reaction_name": "sulfate_reduction_slow",
+            "reaction": "2 POC + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
+            "k_value_name": "POC",
+            "limiters": ["SO4"],
+            "inhibitors": None,
+        },
+    ]
 
 
 ### How Mantis determines reaction order
 
 By default, Mantis assigns reaction order based on the number of active tracked reactants in the reaction stoichiometry (built-in balancing species such as `H+` and `H2O` do not inflate kinetic reaction order):
 
--   **Single-reactant reactions** (e.g. `POC + O2 -> CO2 + H2O` with fixed oxidant or `POC -> CH4 + CO2` / single tracked reactant) are treated as **first-order**: $$ R = k \cdot [A] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
--   **Multiple-reactant reactions** (e.g. `CH4 + SO4^2- -> HCO3- + HS- + H2O`) follow **second-order** mass-action kinetics: $$ R = k \cdot [A] \cdot [B] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
+-   **Single-reactant reactions** (e.g. `POC + O2 -> CO2 + H2O` with fixed oxidant or `POC -> CH4 + CO2` / single tracked reactant) are treated as **first-order**:
+    $$ R = k \cdot [A] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
+-   **Multiple-reactant reactions** (e.g. `CH4 + SO4^2- -> HCO3- + HS- + H2O`) follow **second-order** mass-action kinetics:
+    $$ R = k \cdot [A] \cdot [B] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
 
 You can explicitly override this default for any reaction by specifying the `reaction_order` property (values: `0`, `1`, or `2`):
 
 -   `"reaction_order": 0`: Zero-order in reactant concentrations ($R = k \cdot \prod \text{limiters} \cdot \prod \text{inhibitors}$). This is essential for mineral precipitation or dissolution governed purely by saturation state ($\Omega - 1$), where the reaction stoichiometry determines PDE mass balance and phase coupling, but the kinetic rate law must not multiply reactant concentrations (for single-line reversible equilibrium/saturation with `<->`, see Tutorial 2):
     
-    ```python
-    {
-        "reaction_name": "calcite_precipitation",
-        "reaction": "Ca^2+ + CO3^2- -> CaCO3",
-        "k_value_name": "k_calcite_precip",
-        "limiters": ["calcite_precip_limiter"],
-        "reaction_order": 0,  # Rate is purely k * limiter(Omega - 1)
-    }
-    ```
+        {
+            "reaction_name": "calcite_precipitation",
+            "reaction": "Ca^2+ + CO3^2- -> CaCO3",
+            "k_value_name": "k_calcite_precip",
+            "limiters": ["calcite_precip_limiter"],
+            "reaction_order": 0,  # Rate is purely k * limiter(Omega - 1)
+        }
 -   `"reaction_order": 1`: First-order in the primary reactant only ($R = k \cdot [A] \cdot \prod \text{limiters}$), preventing secondary stoichiometric reactants from being multiplied into the rate.
 -   `"reaction_order": 2`: Explicit second-order mass action ($R = k \cdot [A] \cdot [B] \cdot \prod \text{limiters}$).
 
 
 ### Defining the plot output
 
-Mantis provides a default plot output that can be adapted to a variety of layouts. Its basic structure requires that you define the x-axis scale, as well as one or more panels. For each panel, you can create a one or more `liquid_species` objects, none or more `solid_species` objects which allow for the mapping into weight percent, none or more `reaction_rates` objects that allow for the continuous display of negative and positive rates on a logarithmic scale, and isotope object, that allows for broken scales. These objects are then grouped into one or more vertical panels.
+Mantis provides a default plot output that can be adapted to a variety of layouts. Its basic structure requires that you define the x-axis scale,  as well as one or more panels. For each panel, you can create a one or more `liquid_species` objects, none or more  `solid_species` objects which allow for the mapping into weight percent, none or more `reaction_rates` objects that allow for the continuous display of negative and positive rates on a logarithmic scale, and isotope object, that allows for broken scales. These objects are then grouped into one or more vertical panels.
 
-```jupyter-python
-#  ---- z-axis (Depth) Scale and Limits ----
-z_scale = "lin"  # Or "linear" / "lin" (default: "log")
-z_lim = (0, 1)  # (z_min, z_max) in meters (default for log: (1e-4, display_length))
-
-# ----  concentration data panel  --- #
-liquid_species_1 = liquid_species({
-    "scale": "lin",
-    "species": ["SO4", "H2S_tot"],
-    "lim": (0, 30),
-    "units": "mmol/l",
-})
-
-solid_species_1 = solid_species([
-    {
+    #  ---- z-axis (Depth) Scale and Limits ----
+    z_scale = "lin"  # Or "linear" / "lin" (default: "log")
+    z_lim = (0, 1)  # (z_min, z_max) in meters (default for log: (1e-4, display_length))
+    
+    # ----  concentration data panel  --- #
+    liquid_species_1 = liquid_species({
         "scale": "lin",
-        "units": ["wt"],
-        "relative_to": "C",
-        "species": ["POC"],
-        # "lim": (0, 1),
-    }
-])
-
-# ----  reaction rate data panel  --- #
-reaction_rates_1 = reaction_rates({"species": ["POC"]})
-
-# ---- create final panel arrangement ------ #
-plot_panels = [
-    [liquid_species_1, solid_species_1],
-    [reaction_rates_1],
-]
-```
+        "species": ["SO4", "H2S_tot"],
+        "lim": (0, 30),
+        "units": "mmol/l",
+    })
+    
+    solid_species_1 = solid_species([
+        {
+            "scale": "lin",
+            "units": ["wt"],
+            "relative_to": "C",
+            "species": ["POC"],
+            # "lim": (0, 1),
+        }
+    ])
+    
+    # ----  reaction rate data panel  --- #
+    reaction_rates_1 = reaction_rates({"species": ["POC"]})
+    
+    # ---- create final panel arrangement ------ #
+    plot_panels = [
+        [liquid_species_1, solid_species_1],
+        [reaction_rates_1],
+    ]
 
 
 ### A note on Units
@@ -301,7 +284,7 @@ Crucially, concentrations are defined **per unit volume of their respective phas
 
 #### Output Units
 
-When the simulation completes or exports data (`<model_name>.csv`):
+When the simulation completes or exports data (`<model_name>.csv`): 
 
 -   `c_<species>`: Reported directly in **$\text{mmol/L}$** (numerically equivalent to $\text{mol/m}^3$):
 -   Solutes (e.g., `c_SO4`, `c_O2`, `c_H2S_tot`) are in **$\text{mmol / L of porewater}$**.
@@ -315,12 +298,10 @@ When the simulation completes or exports data (`<model_name>.csv`):
 
 To convert a solid concentration $C_{\text{solid}}$ ($\text{mmol/L of solid} = \mu\text{mol/cm}^3_{\text{solid}}$) to $\mu\text{mol/g}$ of dry sediment, divide by the mineral grain density $\rho_{\text{sed}}$ (typically $2.6\ \text{g/cm}^3$ for siliciclastic sediments): $$C_{\mu\text{mol/g}} = \frac{C_{\text{solid}}}{\rho_{\text{sed}}}$$
 
-```python
-from mantis.diff_lib import solid_conc_to_umol_per_g
-
-# df.c_FeS is in mmol/L of solid; density in g/cm^3
-c_fes_umol_g = solid_conc_to_umol_per_g(df.c_FeS, d=2.6)
-```
+    from mantis.diff_lib import solid_conc_to_umol_per_g
+    
+    # df.c_FeS is in mmol/L of solid; density in g/cm^3
+    c_fes_umol_g = solid_conc_to_umol_per_g(df.c_FeS, d=2.6)
 
 
 #### B. Converting to Dry Weight Percent ($\text{wt}\%$)
@@ -329,30 +310,27 @@ To convert $C_{\text{solid}}$ to weight percent of dry sediment matrix given mol
 
 In Python:
 
-```python
-from mantis.diff_lib import solid_conc_to_wt_percent
-
-# Example: FeS (Mw = 87.91 g/mol, density = 2.6 g/cm^3)
-fes_wt_pct = solid_conc_to_wt_percent(df.c_FeS, mw=87.91, d=2.6, phi=df.phi)
-```
+    from mantis.diff_lib import solid_conc_to_wt_percent
+    
+    # Example: FeS (Mw = 87.91 g/mol, density = 2.6 g/cm^3)
+    fes_wt_pct = solid_conc_to_wt_percent(df.c_FeS, mw=87.91, d=2.6, phi=df.phi)
 
 
 ### Adding measured data
 
 The plot file can specify a second csv file that contains data to compare against. For this to work you need to add the name of the csv file, as well as a mapping table at the beginning of the `plot_layout` file
 
-```jupyter-python
-# ----  optional comparison against existing data --- #
-comparison_data = "SimpleFe_Du_2023.csv"
+    # ----  optional comparison against existing data --- #
+    comparison_data = "SimpleFe_Du_2023.csv"
+    
+    # Mapping uses the following scheme:
+    # Mantis Name : [name, units, display units]
+    species_mapping = { 
+        "z": ["depth_in_cm", "cm", "m"],
+        "SO4": ["SO4", "mmol/cm^3_pw", "mmol/L"],
+        "Fe2_dis": ["TFe", "mmol/cm^3_pw", "umol/L"],
+        "Fe2_liq": ["Fe_aq", "mmol/cm^3_pw", "nmol/L"],
+        "FeS": ["FeS", "mmol/cm^3_solid", "wt%"],
+        "pH": ["pH", "pH", "pH"],
+    }
 
-# Mapping uses the following scheme:
-# Mantis Name : [name, units, display units]
-species_mapping = { 
-    "z": ["depth_in_cm", "cm", "m"],
-    "SO4": ["SO4", "mmol/cm^3_pw", "mmol/L"],
-    "Fe2_dis": ["TFe", "mmol/cm^3_pw", "umol/L"],
-    "Fe2_liq": ["Fe_aq", "mmol/cm^3_pw", "nmol/L"],
-    "FeS": ["FeS", "mmol/cm^3_solid", "wt%"],
-    "pH": ["pH", "pH", "pH"],
-}
-```

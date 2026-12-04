@@ -1,3 +1,5 @@
+
+
 # User facing functions and methods
 
 This guide provides a concise yet context-rich reference for the primary user-facing functions, methods, and parameters in Mantis. It bridges the gap between high-level walkthrough tutorials and the raw API index, explaining what each parameter controls, typical values, default behaviors, and when or why you should adjust it.
@@ -10,18 +12,16 @@ This guide provides a concise yet context-rich reference for the primary user-fa
 
 The entry class for setting up, compiling, and executing a diagenetic reactive-transport simulation.
 
-```python
-from mantis import DiageneticModel
-
-model = DiageneticModel(
-    species="species.py",
-    reactions="reactions.py",
-    constants="kinetic_constants.py",
-    equations="equations.py",
-    layout="plot_layout.py",
-    experiment="my_run",
-)
-```
+    from mantis import DiageneticModel
+    
+    model = DiageneticModel(
+        species="species.py",
+        reactions="reactions.py",
+        constants="kinetic_constants.py",
+        equations="equations.py",
+        layout="plot_layout.py",
+        experiment="my_run",
+    )
 
 -   `species` (str | Path, default: `"species.py"`):
     -   **Context**: Defines the chemical species, phases (`"liquid"`, `"solid"`, `"mixed"`), molecular diffusion coefficients, boundary conditions, and isotope companions.
@@ -56,23 +56,21 @@ model = DiageneticModel(
 
 Configures physical dimensions, numerical mesh, environmental conditions, transport dynamics, time-stepping, and solver tolerances. All physical quantities can be specified as unit strings (e.g., `"10 cm"`, `"2 kyr"`, `"0.2 cm/yr"`); Mantis handles automatic conversion into SI units.
 
-```python
-model.configure(
-    grid_setup=[
-        ["0 cm", "0.1 cm", "0.1 mm", "0.05 mm"],
-        ["0.1 cm", "4.0 cm", "0.05 mm", "0.05 mm"],
-        ["4.0 cm", "50 cm", "0.05 mm", "1.0 cm"],
-    ],
-    t_end="2 kyr",
-    dt_max="1 year",
-    w="0.2 cm/yr",
-    phi=0.8,
-    temp=[10.0, 10.1],
-    salinity=35.0,
-    pressure=1.013,
-    bioturbation={"BT0": "4 cm^2/year", "depth": "6 cm", "attenuation": "2 cm"},
-)
-```
+    model.configure(
+        grid_setup=[
+            ["0 cm", "0.1 cm", "0.1 mm", "0.05 mm"],
+            ["0.1 cm", "4.0 cm", "0.05 mm", "0.05 mm"],
+            ["4.0 cm", "50 cm", "0.05 mm", "1.0 cm"],
+        ],
+        t_end="2 kyr",
+        dt_max="1 year",
+        w="0.2 cm/yr",
+        phi=0.8,
+        temp=[10.0, 10.1],
+        salinity=35.0,
+        pressure=1.013,
+        bioturbation={"BT0": "4 cm^2/year", "depth": "6 cm", "attenuation": "2 cm"},
+    )
 
 
 #### Grid & Geometry
@@ -113,7 +111,7 @@ model.configure(
     -   **Context**: Additional porewater fluid advection velocity (e.g., `"10 cm/yr"` upwards in methane seep or cold vent systems).
     -   **When to set**: Essential for cold vents, groundwater discharge, or compaction-driven upward advection.
 -   `phi` (float | dict | callable | list | ndarray, default: `0.8`):
-    -   **Context**: Sediment porosity. May be a constant float, a `dict` defining an exponential compaction profile (keys: `"top"`, `"bottom"` / `"inf"`, and `"half_depth"` / `"z_half"` or `"decay"` / `"z_decay"`, which automatically calls [`compute_porosity_profile`](#orgcb9cd8a)), a callable `phi(z)` accepting depth coordinates `z` [m], or a pre-computed `list` / `ndarray` matching the grid length. Note that passing a `list` or `ndarray` uses the values directly without calling `compute_porosity_profile`; Mantis provides [`compute_porosity_profile`](#orgcb9cd8a) to compute exponential depth profiles directly.
+    -   **Context**: Sediment porosity. May be a constant float, a `dict` defining an exponential compaction profile (keys: `"top"`, `"bottom"` / `"inf"`, and `"half_depth"` / `"z_half"` or `"decay"` / `"z_decay"`, which automatically calls [`compute_porosity_profile`](#org7070a67)), a callable `phi(z)` accepting depth coordinates `z` [m], or a pre-computed `list` / `ndarray` matching the grid length. Note that passing a `list` or `ndarray` uses the values directly without calling `compute_porosity_profile`; Mantis provides [`compute_porosity_profile`](#org7070a67) to compute exponential depth profiles directly.
     -   **When to set**: Set based on core measurements. Porosity scales solute inventories and governs tortuosity corrections ($D_{\text{sed}} = D_0 / (1 - \ln \phi^2)$).
 -   `temp` (float | list, required):
     -   **Context**: Sediment temperature [°C]. Can be a constant or a two-element list `[T_top, T_bottom]` to impose a linear geothermal gradient. Must be explicitly set via `model.configure(...)` (Mantis exits with an error if omitted).
@@ -168,11 +166,9 @@ model.configure(
 
 Executes the simulation until `t_end` or steady-state convergence, returning a `DiageneticModelResult` object.
 
-```python
-result = model.run()
-# Optional: pass keyword overrides directly
-result = model.run(t_end="5 kyr", dt_max="0.5 year")
-```
+    result = model.run()
+    # Optional: pass keyword overrides directly
+    result = model.run(t_end="5 kyr", dt_max="0.5 year")
 
 -   `plot_queue` (multiprocessing.Queue | None, optional):
     -   **Context**: Frame queue for live streaming during video generation. Handled automatically when `video_dt` is set.
@@ -184,9 +180,7 @@ result = model.run(t_end="5 kyr", dt_max="0.5 year")
 
 Exports full depth-resolved numerical simulation results to a CSV table.
 
-```python
-df, fqfn = result.save_csv()
-```
+    df, fqfn = result.save_csv()
 
 -   **Returns**:
     -   `df` (pandas.DataFrame): DataFrame containing depth (`z`, in meters), porosity (`phi`), temperature (`T`), concentrations (`c_<species>` in $\text{mol/m}^3$), bulk reaction rates (`k_<reaction>` in $\text{mol/(m}^3\cdot\text{s)}$), and calculated isotopic delta values (e.g., `d34S_SO4` in mUr/‰).
@@ -198,11 +192,9 @@ df, fqfn = result.save_csv()
 
 Saves the complete numerical state arrays to a compressed NumPy `.npz` archive.
 
-```python
-archive_path = result.save_state()  # saves to <experiment>_state.npz
-# Or specify explicit path:
-archive_path = result.save_state("checkpoints/spinup_state.npz")
-```
+    archive_path = result.save_state()  # saves to <experiment>_state.npz
+    # Or specify explicit path:
+    archive_path = result.save_state("checkpoints/spinup_state.npz")
 
 -   `filepath` (str | Path | None, default: `None`):
     -   **Context**: Destination file path. If `None`, defaults to `<experiment>_state.npz` in the model script directory.
@@ -216,11 +208,9 @@ archive_path = result.save_state("checkpoints/spinup_state.npz")
 
 Renders a multi-panel publication-grade PDF plot based on the layout specification.
 
-```python
-pdf_path = result.plot_summary()
-# Or override layout / output name:
-pdf_path = result.plot_summary(layout_file="detailed_layout.py", outfile="final_figure.pdf")
-```
+    pdf_path = result.plot_summary()
+    # Or override layout / output name:
+    pdf_path = result.plot_summary(layout_file="detailed_layout.py", outfile="final_figure.pdf")
 
 -   `layout_file` (str | Path | None, default: `None`):
     -   **Context**: Layout script declaring the arrangement of panels, axis scalings, and units. If omitted, uses the layout passed to `DiageneticModel`.
@@ -233,14 +223,12 @@ pdf_path = result.plot_summary(layout_file="detailed_layout.py", outfile="final_
 
 User-defined function placed in `kinetic_constants.py` that supplies rate constants and thresholds as unit-aware dictionaries.
 
-```python
-def get_reaction_constants(pH: float, phi: float) -> dict:
-    return {
-        "POC_fast": "10 1/year",
-        "K_SO4": "0.9 umol/cm^3",
-        "FeS_sp": "10**-3.5 mol/l",
-    }
-```
+    def get_reaction_constants(pH: float, phi: float) -> dict:
+        return {
+            "POC_fast": "10 1/year",
+            "K_SO4": "0.9 umol/cm^3",
+            "FeS_sp": "10**-3.5 mol/l",
+        }
 
 -   `pH` (float): Column pH passed from model configuration (`pH` in `species.py` or `model.configure`); allows calculation of pH-dependent mineral solubilities or kinetic constants (when dynamic carbonate chemistry is enabled, MANTIS automatically uses spatially resolved `c.Hplus` and depth-dependent `Ksp_calcite` / `Ksp_aragonite`).
 -   `phi` (float | ndarray): Sediment porosity; enables porosity-dependent rate adjustments.
@@ -251,18 +239,16 @@ def get_reaction_constants(pH: float, phi: float) -> dict:
 
 Calculates bulk, phase-weighted isotopic delta values (e.g., total buried sulfur $\delta^{34}\text{S}$) across combined liquid and solid pools.
 
-```python
-from mantis.diff_lib import get_total_delta
-
-d34S_burial = get_total_delta(
-    result.c,
-    result.mp,
-    species="SO4, H2S_tot, FeS",
-    isotope_standard="S",
-    index=-1,
-)
-print(f"Total buried d34S: {d34S_burial:.2f} mUr")
-```
+    from mantis.diff_lib import get_total_delta
+    
+    d34S_burial = get_total_delta(
+        result.c,
+        result.mp,
+        species="SO4, H2S_tot, FeS",
+        isotope_standard="S",
+        index=-1,
+    )
+    print(f"Total buried d34S: {d34S_burial:.2f} mUr")
 
 -   `c`: Simulation concentration state container (`result.c`).
 -   `mp`: Model parameters container (`result.mp`).
@@ -276,13 +262,11 @@ print(f"Total buried d34S: {d34S_burial:.2f} mUr")
 
 Mantis uses a declarative plot system configured in `plot_layout.py`. Individual panels are created using specification dictionaries or convenience wrapper classes (`liquid_species`, `solid_species`, `reaction_rates`, `isotopes`), which are then arranged in a 2D grid matrix via `plot_panels`.
 
-```python
-# Arranging panels: 2 rows of subplots
-plot_panels = [
-    [liquid_panel, solid_panel],   # Row 1: porewater solutes & solid minerals
-    [rates_panel, isotopes_panel], # Row 2: reaction rates & isotope delta signatures
-]
-```
+    # Arranging panels: 2 rows of subplots
+    plot_panels = [
+        [liquid_panel, solid_panel],   # Row 1: porewater solutes & solid minerals
+        [rates_panel, isotopes_panel], # Row 2: reaction rates & isotope delta signatures
+    ]
 
 Global layout options include:
 
@@ -296,14 +280,12 @@ Global layout options include:
 
 Configures subplots displaying dissolved porewater solute concentrations.
 
-```python
-panel_solutes = liquid_species({
-    "species": ["SO4", "H2S_tot", "O2", "Fe2_liq"],
-    "units": "mmol/l",
-    "scale": "lin",          # 'lin' or 'log'
-    "lim": (0, 30),          # axis min and max in specified units
-})
-```
+    panel_solutes = liquid_species({
+        "species": ["SO4", "H2S_tot", "O2", "Fe2_liq"],
+        "units": "mmol/l",
+        "scale": "lin",          # 'lin' or 'log'
+        "lim": (0, 30),          # axis min and max in specified units
+    })
 
 -   `species` (list of str): List of dissolved species names corresponding to entries in `species.py`.
 -   `units` (str, default: internal $\text{mol/m}^3$): Display units (e.g., `"mmol/l"`, `"umol/l"`, `"uM"`, `"mM"`). Mantis automatically performs unit conversion.
@@ -316,24 +298,22 @@ panel_solutes = liquid_species({
 
 Configures subplots displaying particulate and solid mineral phases.
 
-```python
-panel_minerals = solid_species([
-    {
-        "species": ["POC"],
-        "units": ["wt"],
-        "relative_to": "C",
-        "scale": "lin",
-        "lim": (0, 3),
-    },
-    {
-        "species": ["FeS", "Fe3"],
-        "units": ["wt"],
-        "relative_to": "Fe",
-        "scale": "lin",
-        "lim": (0, 1),
-    },
-])
-```
+    panel_minerals = solid_species([
+        {
+            "species": ["POC"],
+            "units": ["wt"],
+            "relative_to": "C",
+            "scale": "lin",
+            "lim": (0, 3),
+        },
+        {
+            "species": ["FeS", "Fe3"],
+            "units": ["wt"],
+            "relative_to": "Fe",
+            "scale": "lin",
+            "lim": (0, 1),
+        },
+    ])
 
 -   `species` (list of str): Solid species names (e.g., `["POC"]`, `["FeS", "Fe3"]`).
 -   `units` (str | list of str): Display units:
@@ -349,14 +329,12 @@ panel_minerals = solid_species([
 
 Configures subplots displaying rates of chemical transformations.
 
-```python
-panel_rates = reaction_rates({
-    "species": ["POC", "SO4", "H2S_tot", "FeS"],
-    "units": "umol/(cm^3*yr)",  # optional display unit
-    "scale": "symlog",           # standard for rates spanning orders of magnitude
-    "lim": (-1e-2, 1e-2),
-})
-```
+    panel_rates = reaction_rates({
+        "species": ["POC", "SO4", "H2S_tot", "FeS"],
+        "units": "umol/(cm^3*yr)",  # optional display unit
+        "scale": "symlog",           # standard for rates spanning orders of magnitude
+        "lim": (-1e-2, 1e-2),
+    })
 
 -   `species` (list of str): Chemical species whose net production or consumption rates should be plotted, or individual reaction names. You can also include physical transport profiles such as `"D_bio"` (biodiffusion) or `"bioirrigation"` to visualize biological mixing alongside reaction kinetics.
 -   `units` (str, optional): Unit for reaction rates (e.g., `"umol/(cm^3*yr)"`, `"mol/(m^3*s)"`). Defaults to $\text{mol}&sdot;\text{m}<sup>-3</sup>&sdot;\text{s}<sup>-1</sup>$.
@@ -367,13 +345,11 @@ panel_rates = reaction_rates({
 
 Configures subplots displaying isotopic compositions ($&delta;$-values in mUr or ‰).
 
-```python
-panel_isotopes = isotopes({
-    "species": ["d34S_SO4", "d34S_H2S_tot", "d34S_FeS"],
-    "scale": "lin",
-    "lim": (-45, -35, 15, 25),  # 4-element tuple creates broken axis
-})
-```
+    panel_isotopes = isotopes({
+        "species": ["d34S_SO4", "d34S_H2S_tot", "d34S_FeS"],
+        "scale": "lin",
+        "lim": (-45, -35, 15, 25),  # 4-element tuple creates broken axis
+    })
 
 -   `species` (list of str): Names of isotopic delta variables generated during simulation (e.g., `"d34S_SO4"`, `"d13C_DIC"`).
 -   `lim` (tuple, optional):
@@ -391,16 +367,14 @@ Computes an exponential sediment porosity profile with depth:
 
 $$\phi(z) = \phi_{\text{bottom}} + (\phi_{\text{top}} - \phi_{\text{bottom}}) \exp\left(-\frac{z}{z_{\text{decay}}}\right)$$
 
-```python
-from mantis.diff_lib import compute_porosity_profile
-
-phi_profile = compute_porosity_profile(
-    z,
-    phi_top=0.9,
-    phi_bottom=0.75,
-    z_half="5 cm",
-)
-```
+    from mantis.diff_lib import compute_porosity_profile
+    
+    phi_profile = compute_porosity_profile(
+        z,
+        phi_top=0.9,
+        phi_bottom=0.75,
+        z_half="5 cm",
+    )
 
 -   `z` (array-like):
     -   **Context**: Sediment depth coordinates in meters.
@@ -423,16 +397,14 @@ Calculates the steady-state mean sediment age profile $A(z)$ [yr] by solving the
 
 $$\frac{d}{dz}\left[-(1 - \phi)\,D_b\,\frac{dA}{dz} + (1 - \phi)\,v_s\,A\right] = 1 - \phi$$
 
-```python
-from mantis.diff_lib import compute_sediment_age
-
-age_yr = compute_sediment_age(
-    z,
-    w=0.002,       # m/yr (consistent with z in m)
-    phi=phi_arr,
-    Db=Db_arr,     # m^2/yr
-)
-```
+    from mantis.diff_lib import compute_sediment_age
+    
+    age_yr = compute_sediment_age(
+        z,
+        w=0.002,       # m/yr (consistent with z in m)
+        phi=phi_arr,
+        Db=Db_arr,     # m^2/yr
+    )
 
 -   `z` (array-like):
     -   **Context**: Sediment depth coordinates (e.g., in meters or centimeters). Units of `w` and `Db` must be consistent with `z`.
@@ -451,11 +423,9 @@ age_yr = compute_sediment_age(
 
 Calculates the dynamic viscosity of seawater $\mu(T, S, P)$ in centipoise ($\text{cP} = \text{mPa}\cdot\text{s}$) using the Kestin et al. (1981) / Boudreau (1997, Eq. 4.18) polynomial (matching R `marelac::viscosity` and `SedTrace.jl`).
 
-```python
-from mantis.diff_lib import seawater_viscosity
-
-mu_sw = seawater_viscosity(T=10.0, S=35.0, P=1.01)
-```
+    from mantis.diff_lib import seawater_viscosity
+    
+    mu_sw = seawater_viscosity(T=10.0, S=35.0, P=1.01)
 
 -   `T` (float | array-like): Temperature in degrees Celsius.
 -   `S` (float | array-like, default: `0.0`): Practical salinity in PSU (default `0.0`, freshwater).
@@ -470,11 +440,9 @@ Calculates the viscosity- and tortuosity-corrected sediment molecular diffusion 
 
 $$D_{\text{sed}}(T, S, P, \phi) = (m_0 + m_1 T) \times 10^{-10} \cdot \frac{\mu(T, 0, 1.0)}{\mu(T, S, P)} \cdot \frac{1}{1 - \ln(\phi^2)}$$
 
-```python
-from mantis.diff_lib import diff_coeff
-
-D_so4 = diff_coeff(T=10.0, m0=4.99, m1=0.231, phi=0.8, S=35.0, P=1.01)
-```
+    from mantis.diff_lib import diff_coeff
+    
+    D_so4 = diff_coeff(T=10.0, m0=4.99, m1=0.231, phi=0.8, S=35.0, P=1.01)
 
 -   `T` (float | array-like): Temperature in degrees Celsius.
 -   `m0`, `m1` (float): Linear regression parameters from Boudreau (1997, Table 4.6).
@@ -491,11 +459,9 @@ Calculates the temperature-, viscosity-, and tortuosity-corrected sediment molec
 
 $$D_{\text{O}_2}(T, S, P, \phi) = \left(0.2604 + \frac{0.006383\,(T + 273.15)}{\mu(T, S, P)}\right) \times 10^{-9} \cdot \frac{1}{1 - \ln(\phi^2)}$$
 
-```python
-from mantis.diff_lib import boudreau_o2
-
-D_o2 = boudreau_o2(T=10.0, phi=0.85, S=35.0, P=1.01)
-```
+    from mantis.diff_lib import boudreau_o2
+    
+    D_o2 = boudreau_o2(T=10.0, phi=0.85, S=35.0, P=1.01)
 
 -   `T` (float | array-like): Temperature in degrees Celsius.
 -   `phi` (float | array-like | CellVariable): Sediment porosity fraction in $(0, 1)$.
@@ -503,3 +469,4 @@ D_o2 = boudreau_o2(T=10.0, phi=0.85, S=35.0, P=1.01)
 -   `P` (float | array-like, default: `1.0`): Total pressure in bar.
 -   **Returns**:
     -   `float | np.ndarray`: Sediment molecular diffusion coefficient of dissolved $\text{O}_2$ in $\text{m}<sup>2</sup>/\text{s}$. Can be referenced directly via `"diff_coeff_function": "boudreau_o2"` in `species.py`.
+
