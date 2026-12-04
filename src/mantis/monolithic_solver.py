@@ -40,7 +40,6 @@ import numpy as np
 from .diff_lib import (
     ArrayProxy,
     build_species_resolved_flux_spec,
-    compute_carbonate_speciation,
     compute_compaction_velocities,
     data_container,
     evaluate_acid_base_speciation,
@@ -57,8 +56,8 @@ from .solvers_numba import (
     compute_species_residual_linf,
     compute_species_residual_wrms,
     compute_weighted_residual_norm_wrms,
-    pack_block_tridiagonal_dgbsv_full,
     pack_block_tridiagonal_dgbsv_from_jacobian,
+    pack_block_tridiagonal_dgbsv_full,
     recommended_blas_threads,
     solve_dgbsv_banded,
 )
