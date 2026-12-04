@@ -24,24 +24,83 @@ documenting simulation parameters, biogeochemical reactions, rate laws,
 boundary conditions, fluxes, kinetic constants, and elemental mass balances.
 """
 
-import csv
-from datetime import datetime
-import os
-from pathlib import Path
+import math
 import re
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pandas as pd
 
+from mantis.chemistry import formula_to_mhchem, parse_formula
 from mantis.diff_lib import get_flux
+from mantis.reaction_translator import (
+    SpeciesChemicalTable,
+    parse_reaction_string,
+    translate_and_validate_reaction,
+)
 
 
 def stoichiometry_to_mhchem(rxn_str: str) -> str:
-    """Convert reaction string (e.g. 'POC_fast + 4 Fe3 -> 4 Fe2_total') to mhchem format."""
-    parts = rxn_str.split("->")
-    if len(parts) != 2:
-        parts = rxn_str.split("=")
+    """Convert reaction string (``->`` or ``<->``) to mhchem LaTeX format."""
+    chem_map = {
+        "POC_fast": "(CH2O)_f",
+        "POC_slow": "(CH2O)_s",
+        "POC": "CH2O",
+        "Fe3": "FeOOH",
+        "Fe2_total": "Fe^{2+}_{tot}",
+        "Fe2_liq": "Fe^{2+}",
+        "Fe2_sorbed": r"X\equiv{}Fe^{2+}",
+        "Fe2": "Fe^{2+}",
+        "SO4": "SO4^{2-}",
+        "H2S_tot": "H2S",
+        "HS": "HS^-",
+        "FeS": "FeS",
+        "FeS2": "FeS2",
+        "O2": "O2",
+        "CO2": "CO2",
+        "HCO3": "HCO3^-",
+        "CO3": "CO3^{2-}",
+        "H2O": "H2O",
+        "Hplus": "H^+",
+        "H": "H^+",
+        "OH": "OH^-",
+        "CH4": "CH4",
+        "NH4": "NH4^+",
+        "NO3": "NO3^-",
+        "Ca2": "Ca^{2+}",
+        "TNH4": "NH4^+",
+        "TPO4": "PO4^{3-}",
+    }
+
+    def _fmt_coeff(val: float) -> str:
+        if math.isclose(val, 1.0, abs_tol=1e-9):
+            return ""
+        rounded = round(val)
+        if math.isclose(val, rounded, abs_tol=1e-9):
+            return str(int(rounded))
+        return f"{val:.6g}"
+
+    def _fmt_sp(name: str) -> str:
+        if name in chem_map:
+            return chem_map[name]
+        try:
+            return formula_to_mhchem(name)
+        except Exception:
+            return name
+
+    if any(arr in rxn_str for arr in ("<->", "<=>", "->")):
+        try:
+            parsed = parse_reaction_string(rxn_str)
+            lhs_parts = [f"{_fmt_coeff(c)} {_fmt_sp(sp)}".strip() for c, sp in parsed.reactants]
+            rhs_parts = [f"{_fmt_coeff(c)} {_fmt_sp(sp)}".strip() for c, sp in parsed.products]
+            arrow = "<=>" if parsed.is_reversible else "->"
+            return f"$\\ce{{{' + '.join(lhs_parts)} {arrow} {' + '.join(rhs_parts)}}}$"
+        except Exception:
+            pass
+
+    parts = rxn_str.split("=")
     if len(parts) != 2:
         return f"\\ce{{{rxn_str}}}"
 
@@ -57,33 +116,7 @@ def stoichiometry_to_mhchem(rxn_str: str) -> str:
             else:
                 formatted.append(term)
                 continue
-
-            chem_map = {
-                "POC_fast": "(CH2O)_f",
-                "POC_slow": "(CH2O)_s",
-                "POC": "CH2O",
-                "Fe3": "FeOOH",
-                "Fe2_total": "Fe^{2+}_{tot}",
-                "Fe2_liq": "Fe^{2+}",
-                "Fe2_sorbed": r"X\equiv{}Fe^{2+}",
-                "Fe2": "Fe^{2+}",
-                "SO4": "SO4^{2-}",
-                "H2S_tot": "H2S",
-                "HS": "HS^-",
-                "FeS": "FeS",
-                "FeS2": "FeS2",
-                "O2": "O2",
-                "CO2": "CO2",
-                "HCO3": "HCO3^-",
-                "CO3": "CO3^{2-}",
-                "H2O": "H2O",
-                "Hplus": "H^+",
-                "H": "H^+",
-                "CH4": "CH4",
-                "NH4": "NH4^+",
-                "NO3": "NO3^-",
-            }
-            ch_name = chem_map.get(name, name)
+            ch_name = _fmt_sp(name)
             if coeff and coeff != "1":
                 formatted.append(f"{coeff} {ch_name}")
             else:
@@ -94,7 +127,7 @@ def stoichiometry_to_mhchem(rxn_str: str) -> str:
 
 
 def formula_to_elements(formula: str, name: str = "") -> dict[str, float]:
-    """Parse elemental composition from chemical formula or species name."""
+    """Parse elemental composition from chemical formula or semantic species name."""
     overrides = {
         "POC_fast": {"C": 1.0, "H": 2.0, "O": 1.0},
         "POC_slow": {"C": 1.0, "H": 2.0, "O": 1.0},
@@ -119,20 +152,19 @@ def formula_to_elements(formula: str, name: str = "") -> dict[str, float]:
         "H": {"H": 1.0},
         "Hplus": {"H": 1.0},
     }
-    if name in overrides:
-        return dict(overrides[name])
     clean = formula.replace("{", "").replace("}", "").strip()
+    if (not clean or clean == name) and name in overrides:
+        return dict(overrides[name])
     if clean in overrides:
         return dict(overrides[clean])
-
-    tokens = re.findall(r"([A-Z][a-z]?)(?:_?(\d*\.?\d*))?", clean)
-    counts: dict[str, float] = {}
-    for el, num in tokens:
-        if not el:
-            continue
-        n = float(num) if num else 1.0
-        counts[el] = counts.get(el, 0.0) + n
-    return counts
+    if clean:
+        try:
+            return dict(parse_formula(clean).elements)
+        except Exception:
+            pass
+    if name in overrides:
+        return dict(overrides[name])
+    return {}
 
 
 def generate_simulation_report(
@@ -284,10 +316,10 @@ def generate_simulation_report(
         {"Parameter": "Sediment Dry Density", "Symbol": r"$\rho_{\mathrm{sed}}$", "Depth Profile": "Constant", "Value": str(getattr(mp, "rho_sed", "2.6")), "Unit": r"$\mathrm{g\,cm^{-3}}$"},
         {"Parameter": "Sedimentation Velocity", "Symbol": "$w$", "Depth Profile": "Constant / Compaction", "Value": f"{w_yr:.4g}", "Unit": r"$\mathrm{cm\,yr^{-1}}$"},
         {"Parameter": "Bioturbation Coeff at SWI", "Symbol": "$D_{b,0}$", "Depth Profile": str(getattr(mp, "BT_profile", "sigmoidal")), "Value": f"{bt0_yr:.4g}", "Unit": r"$\mathrm{cm^2\,yr^{-1}}$"},
-        {"Parameter": "Bioturbation Mixing Depth", "Symbol": "$x_L$", "Depth Profile": "–", "Value": f"{float(getattr(mp, 'BT_depth', 0.06))*100:.2f}", "Unit": "cm"},
-        {"Parameter": "Bioturbation Attenuation", "Symbol": "$x_{\\mathrm{bm}}$", "Depth Profile": "–", "Value": f"{float(getattr(mp, 'BT_attenuation', 0.02))*100:.2f}", "Unit": "cm"},
+        {"Parameter": "Bioturbation Mixing Depth", "Symbol": "$x_L$", "Depth Profile": "–", "Value": f"{float(getattr(mp, 'BT_depth', 0.06)) * 100:.2f}", "Unit": "cm"},
+        {"Parameter": "Bioturbation Attenuation", "Symbol": "$x_{\\mathrm{bm}}$", "Depth Profile": "–", "Value": f"{float(getattr(mp, 'BT_attenuation', 0.02)) * 100:.2f}", "Unit": "cm"},
         {"Parameter": "Bio-irrigation Coeff at SWI", "Symbol": r"$\alpha_0$", "Depth Profile": "exponential", "Value": f"{bi0_yr:.4g}", "Unit": r"$\mathrm{yr^{-1}}$"},
-        {"Parameter": "Bio-irrigation Attenuation", "Symbol": "$x_{\\mathrm{irr}}$", "Depth Profile": "–", "Value": f"{float(getattr(mp, 'BI_depth', 0.03))*100:.2f}", "Unit": "cm"},
+        {"Parameter": "Bio-irrigation Attenuation", "Symbol": "$x_{\\mathrm{irr}}$", "Depth Profile": "–", "Value": f"{float(getattr(mp, 'BI_depth', 0.03)) * 100:.2f}", "Unit": "cm"},
     ]
     df_table1 = pd.DataFrame(table1_rows)
 
@@ -313,16 +345,42 @@ def generate_simulation_report(
             return f"~{k_val}~"
         return "–"
 
+    species_defs = getattr(mp, "species_defs", None) or getattr(mp, "species", None) or {}
+    chem_table_rpt: SpeciesChemicalTable | None = None
+    if getattr(mp, "is_carbonate", False) and species_defs:
+        try:
+            chem_table_rpt = SpeciesChemicalTable(
+                species_defs, getattr(mp, "speciation", None) or {}, is_carbonate=True
+            )
+        except Exception:
+            chem_table_rpt = None
+
     table2_rows = []
     if raw_rxns:
+        has_any_proj = False
         for idx, r_entry in enumerate(raw_rxns, 1):
             r_name = r_entry.get("reaction_name", f"reaction_{idx}")
             r_eq = r_entry.get("reaction", "")
-            table2_rows.append({
+            proj_str = ""
+            if chem_table_rpt is not None:
+                try:
+                    tr = translate_and_validate_reaction(r_entry, chem_table_rpt)
+                    if abs(tr.delta_dic) > 1e-12 or abs(tr.delta_ta) > 1e-12:
+                        proj_str = tr.transport_reaction_str
+                        has_any_proj = True
+                except Exception:
+                    pass
+            row_r: dict[str, Any] = {
                 "Reaction Name": f"~{r_name}~",
                 "Chemical Equation": stoichiometry_to_mhchem(r_eq),
                 "Rate Constant": _format_k_val(r_entry.get("k_value_name")),
-            })
+            }
+            if proj_str:
+                row_r["Transport Projection"] = proj_str
+            table2_rows.append(row_r)
+        if has_any_proj:
+            for row_r in table2_rows:
+                row_r.setdefault("Transport Projection", "–")
     else:
         table2_rows.append({
             "Reaction Name": "–",
@@ -469,9 +527,7 @@ def generate_simulation_report(
             except Exception:
                 raw_k_dict = {}
 
-    if hasattr(k, "items"):
-        k_items = list(k.items())
-    elif isinstance(k, dict):
+    if hasattr(k, "items") or isinstance(k, dict):
         k_items = list(k.items())
     else:
         k_items = [(k_name, getattr(k, k_name)) for k_name in dir(k) if not k_name.startswith("_") and not callable(getattr(k, k_name))]
@@ -687,7 +743,11 @@ def generate_simulation_report(
                 clean_name = r['Reaction Name'].strip("~")
                 clean_eq = re.sub(r"\$\s*\\ce\{(.*?)\}\s*\$", r"\1", str(r['Chemical Equation']))
                 clean_eq = clean_eq.replace("^{2-}", "(2-)").replace("^{+}", "(+)").replace("^{-}", "(-)")
-                f.write(f"  {clean_name:<35} : {clean_eq}\n")
+                proj = r.get("Transport Projection")
+                if proj and proj != "–":
+                    f.write(f"  {clean_name:<35} : {clean_eq}  [transport: {proj}]\n")
+                else:
+                    f.write(f"  {clean_name:<35} : {clean_eq}\n")
             f.write("\n")
 
             f.write("======================================================================\n")
@@ -762,7 +822,8 @@ def generate_simulation_report(
                 "import csv\n"
                 "with open('03_reactions.csv', 'r', newline='') as f:\n"
                 "    rows = list(csv.reader(f))\n"
-                "return [rows[0], None] + rows[1:] if len(rows) > 1 else rows\n"
+                "cleaned = [r[:3] for r in rows]\n"
+                "return [cleaned[0], None] + cleaned[1:] if len(cleaned) > 1 else cleaned\n"
                 "#+END_SRC\n"
                 "#+attr_latex: :font \\footnotesize :placement [t] :align L{40mm}L{60mm}L{40mm}\n"
                 "#+caption: Biogeochemical reaction network and stoichiometry (cf. Van de Velde et al. 2016 Table 2).\n"
