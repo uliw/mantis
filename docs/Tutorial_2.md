@@ -261,7 +261,7 @@ In reaction equations (in `reactions.py`), you can use the diagnostic species in
 
 ## Speciation and Equilibrium Isotope Effects
 
-Some species, e.g., H<sub>2</sub>S exist in different forms depending on pH (\ce{H<sub>2</sub>S <-> HS- + H+}), which may also include an equilibrium isotope effect. The below example shows the pH dependent speciation of H<sub>2</sub>S and the associated fractionation. The full code is in the species file in `examples/velde_et_al_2016/with_isotopes/` . Note that in this model, H<sub>2</sub>S is called `H2S_tot` 
+Some species, e.g., H<sub>2</sub>S exist in different forms depending on pH ($\ce{H_{2}S <-> HS- + H+}$)  which may also include an equilibrium isotope effect. The below example shows the pH dependent speciation of H<sub>2</sub>S and the associated fractionation. The full code is in the species file in `examples/velde_et_al_2016/with_isotopes/` . Note that in this model, H<sub>2</sub>S is called `H2S_tot` 
 
     speciation = {
         "sulfide_acid_base": {
@@ -292,7 +292,7 @@ The example in `examples/chromatographic_fractionation` shows how to set up equi
 
 ## Dynamic pH and Carbonate Chemistry
 
-Mantis solves the transport equations for Dissolved Inorganic Carbon (`DIC`) and Total Alkalinity (`TA`) as conservative master state variables rather than transporting free \ce{H+} directly, and computes porewater pH, \ce{CO2}, \ce{HCO3-}, \ce{CO3^2-}, \ce{H+}, and \ce{OH-} (including water self-ionization $K_w$ by default) iteratively at every cell.
+Mantis solves the transport equations for Dissolved Inorganic Carbon (`DIC`) and Total Alkalinity (`TA`) as conservative master state variables rather than transporting free $\ce{H+}$ directly, and computes porewater pH, $\ce{CO2}$, $\ce{HCO3-}$, \ce{CO3^2-}, $\ce{H+}$, and $\ce{OH-}$ (including water self-ionization $K_w$ by default) iteratively at every cell.
 
 Crucially, **you never write `TA` or `DIC` in reaction equations**. Instead, every reaction is written in **canonical, element- and charge-balanced form**, and MANTIS automatically validates conservation and translates each reaction linearly into `DIC` and `TA` space:
 
@@ -346,11 +346,11 @@ MANTIS solves the generalized multi-acid alkalinity equilibrium iteratively acro
 
 ### Species-Resolved Diffusive Fluxes
 
-Although MANTIS transports conserved totals (`DIC`, `TA`, `H2S_tot`, `TBOH4`) rather than separate PDEs for every individual aqueous species, by default (`species_resolved_diffusion=True` in `model.configure()`) it evaluates the diffusive flux of every speciated component as the stoichiometric sum of its individual equilibrium sub-species fluxes (including fast-diffusing \ce{H+} and \ce{OH-} when water ionization is active):
+Although MANTIS transports conserved totals (`DIC`, `TA`, `H2S_tot`, `TBOH4`) rather than separate PDEs for every individual aqueous species, by default (`species_resolved_diffusion=True` in `model.configure()`) it evaluates the diffusive flux of every speciated component as the stoichiometric sum of its individual equilibrium sub-species fluxes (including fast-diffusing $\ce{H+}$ and $\ce{OH-}$ when water ionization is active):
 $$
 J_{\text{diff}, X} = -\phi \sum_j \alpha_{X, j}\,(D_j + D_b)\,\frac{\partial C_j}{\partial z}
 $$
-This prevents fast-diffusing ions such as \ce{HS-}, \ce{OH-}, or \ce{CO2} from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>\ce{HCO3-}</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly overridden in `species.py`. For any custom `acid_base` system, you can attach an optional `"diffusion"` recipe directly inside each sub-species definition alongside `"formula"` and `"include_in_TA"`:
+This prevents fast-diffusing ions such as $\ce{HS-}$, $\ce{OH-}$, or $\ce{CO2}$ from artificially stranding alkalinity or carbon inside lumped `TA` / `DIC` pools at $D<sub>\ce{HCO3-}</sub>$. For the carbonate system, MANTIS automatically assigns Boudreau (1997) molecular diffusivities to `CO2`, `HCO3`, `CO3`, `Hplus`, and `OH` unless explicitly overridden in `species.py`. For any custom `acid_base` system, you can attach an optional `"diffusion"` recipe directly inside each sub-species definition alongside `"formula"` and `"include_in_TA"`:
 
     "borate_acid_base": {
         "type": "acid_base",
@@ -378,7 +378,7 @@ You can opt out and revert to legacy single-diffusivity lumped transport by pass
 
 ## Adding CaCO<sub>3</sub> and Reversible Mineral Equilibria
 
-In diagenetic models, authigenic minerals such as iron monosulfide (\ce{FeS}) and calcium carbonate (\ce{CaCO3}, e.g. calcite or aragonite) undergo reversible precipitation and dissolution governed by the porewater saturation state:
+In diagenetic models, authigenic minerals such as iron monosulfide ($\ce{FeS}$) and calcium carbonate ($\ce{CaCO3}$, e.g. calcite or aragonite) undergo reversible precipitation and dissolution governed by the porewater saturation state:
 $$ \Omega = \frac{\text{IAP}}{K'_{sp}} \qquad \left(\text{e.g., } \Omega_{\text{calcite}} = \frac{[\ce{Ca^2+}][\ce{CO3^2-}]}{K'_{sp,\text{calcite}}}\right) $$
 
 
@@ -386,7 +386,7 @@ $$ \Omega = \frac{\text{IAP}}{K'_{sp}} \qquad \left(\text{e.g., } \Omega_{\text{
 
 MANTIS supports a unified single-line reversible syntax (`<->` or `<=>`) for mineral equilibria, automatically handling:
 
-1.  Saturation-state evaluation (including coupled nonlinear \ce{CO3^2-} dependence via \ce{DIC} and \ce{TA} in the chemical Jacobian, as well as depth-dependent `Ksp_calcite`, `Ksp_aragonite`, or custom `K_sp` constants).
+1.  Saturation-state evaluation (including coupled nonlinear $\ce{CO3^2-}$ dependence via $\ce{DIC}$ and $\ce{TA}$ in the chemical Jacobian, as well as depth-dependent `Ksp_calcite`, `Ksp_aragonite`, or custom `K_sp` constants).
 2.  Asymmetric rate laws: precipitation is zero-order in mineral mass ($R_{\text{prec}} = k_{\text{prec}} \max(\Omega - 1, 0)$) while dissolution is first-order in the solid mineral ($R_{\text{diss}} = k_{\text{diss}} [\text{Mineral}] \max(1 - \Omega, 0)$).
 3.  Canonical projection onto transport variables (e.g., `Ca^2+ + CO3^2- <-> Calcite` automatically projects to `Ca2 + DIC + 2 TA <-> Calcite`).
 

@@ -49,6 +49,12 @@ myst_enable_extensions = [
 myst_heading_anchors = 3
 suppress_warnings = ["myst.xref_missing"]
 
+# MathJax 3 configuration (load mhchem for \ce{...} chemical formulas)
+mathjax3_config = {
+    "loader": {"load": ["[tex]/mhchem"]},
+    "tex": {"packages": {"[+]": ["mhchem"]}},
+}
+
 # Napoleon settings for NumPy-style docstrings
 napoleon_google_docstring = False
 napoleon_numpy_docstring = True
