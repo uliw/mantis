@@ -2381,9 +2381,9 @@ def broken_axis(ax, *args, **kwargs):
 broken_y = broken_axis
 
 # Attach as methods to matplotlib.axes.Axes
-plt.Axes.exclude_y = exclude_y
-plt.Axes.broken_axis = broken_axis
-plt.Axes.broken_y = broken_axis
+plt.Axes.exclude_y = exclude_y  # type: ignore[attr-defined]
+plt.Axes.broken_axis = broken_axis  # type: ignore[attr-defined]
+plt.Axes.broken_y = broken_axis  # type: ignore[attr-defined]
 
 
 def _apply_matplotlib_options(ax, options):
