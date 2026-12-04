@@ -311,6 +311,8 @@ DEFAULT_SPECIATED_DIFFUSION: dict[str, dict[str, float]] = {
     "CO2": {"m0": 9.39, "m1": 0.388},
     "HCO3": {"m0": 5.06, "m1": 0.275},
     "CO3": {"m0": 4.33, "m1": 0.199},
+    "Hplus": {"m0": 54.4, "m1": 1.555},
+    "OH": {"m0": 25.9, "m1": 1.094},
     "HS": {"m0": 10.4, "m1": 0.273},
     "H2S": {"m0": 8.74, "m1": 0.417},
     "BOH4": {"m0": 5.04, "m1": 0.205},
@@ -813,7 +815,7 @@ def get_flux(
     D_bio_val: float | np.ndarray = 0.0
     if D_mol is not None:
         if hasattr(D_mol, "D_bio"):
-            D_bio_val = _get_val(getattr(D_mol, "D_bio"))
+            D_bio_val = _get_val(D_mol.D_bio)
         elif isinstance(D_mol, dict) and "D_bio" in D_mol:
             D_bio_val = _get_val(D_mol["D_bio"])
     elif df is not None and "D_bio" in df:
@@ -965,7 +967,6 @@ def get_flux(
         return float(q.to(units).magnitude)
 
     return flux_val
-
 
 
 def bioturbation_profile(z, D_max, cutoff_depth, threshold=1e-12):
@@ -3274,7 +3275,7 @@ def _build_mixed_eval_ctx(c: Any, mp: Any) -> dict[str, Any]:
     dstopw = (1.0 - phi_val) / np.maximum(phi_val, 1e-6)
     mp_ph = getattr(mp, "pH", 7.0) if mp is not None else 7.0
     if c is not None and hasattr(c, "pH"):
-        c_ph = getattr(c, "pH")
+        c_ph = c.pH
         ph_arr: Any = np.asarray(c_ph.value if hasattr(c_ph, "value") else c_ph, dtype=np.float64)
     else:
         ph_arr = float(mp_ph) if mp_ph is not None else 7.0
@@ -3560,6 +3561,44 @@ def _set_c_field(c: Any, attr_name: str, arr_val: Any) -> None:
     setattr(c, attr_name, arr_val)
 
 
+def _eval_subspecies_fraction(
+    mp: Any,
+    meta: dict[str, Any],
+    h_plus: np.ndarray,
+    ph_arr: np.ndarray,
+) -> Any:
+    """Evaluate a sub-species' declarative ``fraction`` expression (returns scalar or ndarray)."""
+    frac_expr = meta.get("fraction")
+    if frac_expr is None:
+        return None
+    if isinstance(frac_expr, (int, float)):
+        return float(frac_expr)
+    frac_ctx: dict[str, Any] = {
+        "np": np,
+        "Hplus": h_plus,
+        "pH": ph_arr,
+        "mp": mp,
+    }
+    b_side = getattr(mp, "_boundary_side", None)
+    consts = meta.get("constants")
+    if isinstance(consts, dict):
+        for c_name, c_val in consts.items():
+            arr_c = np.asarray(c_val, dtype=np.float64)
+            if arr_c.ndim > 0 and b_side is not None:
+                v_c: Any = float(arr_c[0] if b_side == "top" else arr_c[-1])
+            elif arr_c.ndim > 0:
+                v_c = arr_c
+            else:
+                v_c = float(arr_c)
+            frac_ctx[c_name] = v_c
+            if c_name.startswith("pK"):
+                frac_ctx[c_name[1:]] = 10.0 ** (-v_c)
+    try:
+        return eval(str(frac_expr), frac_ctx)
+    except Exception:
+        return None
+
+
 def _eval_speciated_subspecies_conc(
     c: Any,
     mp: Any,
@@ -3576,23 +3615,10 @@ def _eval_speciated_subspecies_conc(
             return None
         parent_val = _get_val_arr(getattr(c, parent_name))
         if "fraction" in meta and meta["fraction"] is not None:
-            frac_ctx: dict[str, Any] = {
-                "np": np,
-                "Hplus": h_plus,
-                "pH": ph_arr,
-                "mp": mp,
-            }
-            consts = meta.get("constants")
-            if isinstance(consts, dict):
-                for c_name, c_val in consts.items():
-                    frac_ctx[c_name] = float(c_val)
-                    if c_name.startswith("pK"):
-                        frac_ctx[c_name[1:]] = 10.0 ** (-float(c_val))
-            try:
-                frac_val = eval(meta["fraction"], frac_ctx)
-                return np.asarray(parent_val * frac_val, dtype=np.float64)
-            except Exception:
+            frac_val = _eval_subspecies_fraction(mp, meta, h_plus, ph_arr)
+            if frac_val is None:
                 return None
+            return np.asarray(parent_val * frac_val, dtype=np.float64)
         return parent_val
     if hasattr(c, sp_name):
         return _get_val_arr(getattr(c, sp_name))
@@ -3605,10 +3631,21 @@ def _populate_acid_base_subspecies(
     h_plus: np.ndarray,
     species_defs: dict[str, Any],
 ) -> None:
-    """Evaluate and store all declared ``acid_base`` / equilibrium sub-species on ``c``."""
+    """Evaluate and store all declared ``acid_base`` / equilibrium sub-species and fractions."""
     ph_arr = -np.log10(np.maximum(h_plus, 1e-14))
-    skip_names = {"Hplus", "CO3", "HCO3", "CO2", "pH"}
+    skip_names = {"Hplus", "OH", "CO3", "HCO3", "CO2", "H2CO3", "pH"}
     seen: set[str] = set()
+
+    def _apply_sub(sp_name: str, meta: dict[str, Any]) -> None:
+        conc = _eval_speciated_subspecies_conc(c, mp, sp_name, meta, h_plus, ph_arr)
+        if conc is not None:
+            _set_c_field(c, sp_name, conc)
+            seen.add(sp_name)
+        if meta.get("fraction") is not None:
+            frac_val = _eval_subspecies_fraction(mp, meta, h_plus, ph_arr)
+            if frac_val is not None:
+                setattr(c, f"{sp_name.lower()}_frac", frac_val)
+                setattr(mp, f"{sp_name.lower()}_frac", frac_val)
 
     speciation_defs = getattr(mp, "speciation", None) or {}
     if isinstance(speciation_defs, dict):
@@ -3623,10 +3660,7 @@ def _populate_acid_base_subspecies(
                     continue
                 meta = species_defs.get(sp_name) if sp_name in species_defs else sp_meta
                 if isinstance(meta, dict):
-                    conc = _eval_speciated_subspecies_conc(c, mp, sp_name, meta, h_plus, ph_arr)
-                    if conc is not None:
-                        _set_c_field(c, sp_name, conc)
-                        seen.add(sp_name)
+                    _apply_sub(sp_name, meta)
 
     for sp_name, meta in species_defs.items():
         if sp_name in skip_names or sp_name in seen or not isinstance(meta, dict):
@@ -3634,10 +3668,7 @@ def _populate_acid_base_subspecies(
         if "isotope_of" in meta:
             continue
         if meta.get("equilibrium_of") and meta.get("fraction"):
-            conc = _eval_speciated_subspecies_conc(c, mp, sp_name, meta, h_plus, ph_arr)
-            if conc is not None:
-                _set_c_field(c, sp_name, conc)
-                seen.add(sp_name)
+            _apply_sub(sp_name, meta)
 
 
 def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
@@ -3649,7 +3680,7 @@ def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
     if not species_defs:
         return
     if hasattr(c, "pH"):
-        ph_arr = _get_val_arr(getattr(c, "pH"))
+        ph_arr = _get_val_arr(c.pH)
     else:
         ph_scalar = getattr(mp, "pH", None)
         if ph_scalar is None:
@@ -3660,12 +3691,12 @@ def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
 
 
 def compute_carbonate_speciation(c: Any, mp: Any) -> None:
-    """Calculates vectorized carbonate speciation, porewater [H+], and pH across all cells.
+    """Calculates vectorized carbonate speciation, porewater [H+], [OH-], and pH across all cells.
 
-    Solves the exact quadratic relationship for pure carbonate alkalinity, or a
-    vectorized 1D Newton-Raphson loop in ``ln([H+])`` whenever non-carbonate
-    ``include_in_TA`` species are present (supporting arbitrary monoprotic or
-    polyprotic weak acids). Water self-ionization (``H+`` / ``OH-``) is omitted.
+    Solves the exact quadratic relationship when only carbonate alkalinity is active
+    (without water self-ionization), or a vectorized 1D Newton-Raphson loop in
+    ``ln([H+])`` whenever water self-ionization (``Kw_carb``) or non-carbonate
+    ``include_in_TA`` contributors are active.
     """
     if not getattr(mp, "is_carbonate", False):
         return
@@ -3689,6 +3720,11 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
     else:
         K2 = np.asarray(K2, dtype=np.float64)
 
+    kw_raw = getattr(mp, "Kw_carb", None)
+    use_water = bool(getattr(mp, "water_ionization", kw_raw is not None)) and kw_raw is not None
+    kw_val = np.asarray(kw_raw, dtype=np.float64) if use_water else 0.0
+    rho_sw = np.asarray(getattr(mp, "rho_sw_carb", 1025.0), dtype=np.float64)
+
     a = np.maximum(ta_val, 1e-12)
     b = K1 * (ta_val - dic_val)
     c_term = K1 * K2 * (ta_val - 2.0 * dic_val)
@@ -3699,9 +3735,10 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
 
     # Check for declarative non-carbonate alkalinity contributors (include_in_TA)
     species_defs = getattr(mp, "species_defs", None) or {}
+    carb_builtins = {"CO2", "H2CO3", "HCO3", "CO3", "Hplus", "OH", "pH"}
     non_carb_species: list[tuple[str, dict[str, Any], float]] = []
     for sp_name, meta in species_defs.items():
-        if not isinstance(meta, dict):
+        if not isinstance(meta, dict) or sp_name in carb_builtins:
             continue
         if "isotope_of" in meta:
             continue
@@ -3716,6 +3753,7 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
 
     ta_carb = ta_val
     ta_non_carb = np.zeros_like(ta_val, dtype=np.float64)
+    ta_water = np.zeros_like(ta_val, dtype=np.float64)
 
     def _eval_non_carb_ta(H_arr: np.ndarray) -> np.ndarray:
         ph_local = -np.log10(np.maximum(H_arr, 1e-14))
@@ -3726,13 +3764,16 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
                 total = total + factor * conc
         return total
 
-    if non_carb_species:
+    if non_carb_species or use_water:
         eps_ln = 1e-6
-        # Pure-carbonate quadratic can overshoot to ~1e-14 when non-carb alkalinity yields TA >= 2*DIC
-        h_plus = np.where(h_plus < 1e-10, 1e-8, h_plus)
-        for _ in range(30):
-            H_cur = np.clip(h_plus, 1e-13, 1e-3)
-            ta_non_carb = _eval_non_carb_ta(H_cur)
+        h_plus = np.where(
+            ta_val <= 0.0,
+            np.maximum(-ta_val / np.maximum(rho_sw, 1.0), 1e-7),
+            np.where(h_plus < 1e-10, 1e-8, h_plus),
+        )
+        for _ in range(35):
+            H_cur = np.clip(h_plus, 1e-14, 1.0)
+            ta_non_carb = _eval_non_carb_ta(H_cur) if non_carb_species else np.zeros_like(ta_val)
 
             denom_c = H_cur**2 + K1 * H_cur + K1 * K2
             num_c = dic_val * (K1 * H_cur + 2.0 * K1 * K2)
@@ -3741,22 +3782,32 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
             ddenom_c = (2.0 * H_cur + K1) * H_cur
             dta_c = (dnum_c * denom_c - num_c * ddenom_c) / (denom_c**2)
 
-            # Vectorized numerical log-derivative supports arbitrary monoprotic/polyprotic weak acids
-            H_pert = H_cur * np.exp(eps_ln)
-            d_non_carb = (_eval_non_carb_ta(H_pert) - ta_non_carb) / eps_ln
+            if non_carb_species:
+                H_pert = H_cur * np.exp(eps_ln)
+                d_non_carb = (_eval_non_carb_ta(H_pert) - ta_non_carb) / eps_ln
+            else:
+                d_non_carb = np.zeros_like(ta_val)
 
-            f_val = ta_c + ta_non_carb - ta_val
-            df_val = dta_c + d_non_carb
+            if use_water:
+                ta_w_cur = rho_sw * (kw_val / H_cur - H_cur)
+                dta_w = -rho_sw * (kw_val / H_cur + H_cur)
+            else:
+                ta_w_cur = np.zeros_like(ta_val)
+                dta_w = np.zeros_like(ta_val)
+
+            f_val = ta_c + ta_non_carb + ta_w_cur - ta_val
+            df_val = dta_c + d_non_carb + dta_w
             delta_ln = -f_val / np.minimum(df_val, -1e-15)
             delta_ln = np.clip(delta_ln, -2.5, 2.5)
-            h_plus = np.clip(H_cur * np.exp(delta_ln), 1e-13, 1e-3)
+            h_plus = np.clip(H_cur * np.exp(delta_ln), 1e-14, 1.0)
             if float(np.max(np.abs(delta_ln))) < 1e-12:
                 break
 
-        ta_non_carb = _eval_non_carb_ta(h_plus)
-        ta_carb = np.maximum(ta_val - ta_non_carb, 1e-12)
+        ta_non_carb = _eval_non_carb_ta(h_plus) if non_carb_species else np.zeros_like(ta_val)
+        ta_water = rho_sw * (kw_val / h_plus - h_plus) if use_water else np.zeros_like(ta_val)
+        ta_carb = ta_val - ta_non_carb - ta_water
     else:
-        # Fallback for models without explicit include_in_TA if H2S_tot is present
+        # Fallback for bare unit calls without species_defs if H2S_tot is present
         Ka1_H2S = 10.0 ** (-float(getattr(mp, "pKa1_H2S", 7.0)))
         H2S_tot_raw = getattr(c, "H2S_tot", None)
         if H2S_tot_raw is not None:
@@ -3790,22 +3841,24 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
     co2 = dic_val * (h_plus**2) / denom
 
     _set_c_field(c, "Hplus", h_plus * 1000.0)
+    oh_val = (rho_sw * kw_val / np.maximum(h_plus, 1e-16)) if use_water else np.zeros_like(h_plus)
+    _set_c_field(c, "OH", oh_val)
     _set_c_field(c, "pH", -np.log10(h_plus))
     _set_c_field(c, "CO3", co3)
     _set_c_field(c, "HCO3", hco3)
     _set_c_field(c, "CO2", co2)
     _set_c_field(c, "ta_carb", ta_carb)
     _set_c_field(c, "ta_non_carb", ta_non_carb)
+    _set_c_field(c, "ta_water", ta_water)
 
     _populate_acid_base_subspecies(c, mp, h_plus, species_defs)
 
-    Ka1_H2S = 10.0 ** (-float(getattr(mp, "pKa1_H2S", 7.0)))
-    if "HS" in species_defs and "constants" in species_defs["HS"] and "pKa1" in species_defs["HS"]["constants"]:
-        Ka1_H2S = 10.0 ** (-float(species_defs["HS"]["constants"]["pKa1"]))
-    c.hs_frac = Ka1_H2S / (h_plus + Ka1_H2S)
-    c.h2s_frac = h_plus / (h_plus + Ka1_H2S)
-    mp.hs_frac = c.hs_frac
-    mp.h2s_frac = c.h2s_frac
+    if "HS" not in species_defs:
+        Ka1_H2S = 10.0 ** (-float(getattr(mp, "pKa1_H2S", 7.0)))
+        c.hs_frac = Ka1_H2S / (h_plus + Ka1_H2S)
+        c.h2s_frac = h_plus / (h_plus + Ka1_H2S)
+        mp.hs_frac = c.hs_frac
+        mp.h2s_frac = c.h2s_frac
 
     # Account for iron speciation (FeHS+, inorganic complexes) and POC adsorption if configured
     if hasattr(c, "Fe2_total") or hasattr(c, "Fe2_liq"):
@@ -3861,8 +3914,10 @@ def evaluate_boundary_speciation(
     mp_b.pK1_carb = getattr(mp, "pK1_carb", 5.996)
     mp_b.pK2_carb = getattr(mp, "pK2_carb", 9.223)
     mp_b.pH = getattr(mp, "pH", None)
+    mp_b.water_ionization = getattr(mp, "water_ionization", True)
+    mp_b._boundary_side = side
 
-    for k_attr in ("K1_carb", "K2_carb"):
+    for k_attr in ("K1_carb", "K2_carb", "Kw_carb", "rho_sw_carb"):
         k_raw = getattr(mp, k_attr, None)
         if k_raw is not None:
             k_arr = np.asarray(k_raw, dtype=np.float64)
@@ -4033,7 +4088,7 @@ def build_species_resolved_flux_spec(
             for sp_name, meta in species_defs.items():
                 if not isinstance(meta, dict) or "isotope_of" in meta:
                     continue
-                if sp_name in ("CO2", "HCO3", "CO3"):
+                if sp_name in ("CO2", "H2CO3", "HCO3", "CO3", "Hplus", "OH", "pH"):
                     continue
                 inc_val = meta.get("include_in_TA", meta.get("include_in_ta"))
                 if inc_val is None:
@@ -4064,6 +4119,24 @@ def build_species_resolved_flux_spec(
                     coupled_primary_names.add(parent_name)
                 elif sp_name in name_to_idx:
                     coupled_primary_names.add(sp_name)
+
+            use_water = (
+                getattr(mp, "Kw_carb", None) is not None
+                and bool(getattr(mp, "water_ionization", True))
+            )
+            if use_water:
+                for w_sp, w_alpha in (("OH", 1.0), ("Hplus", -1.0)):
+                    d_w = _get_d(w_sp)
+                    if d_w is not None and not np.all(d_w == 0.0):
+                        if _d_differs(d_w, d_ref):
+                            has_diff = True
+                        terms.append({
+                            "sub_name": w_sp,
+                            "alpha": w_alpha,
+                            "D_mol": d_w,
+                            "parent": "TA",
+                            "iso_sub_name": None,
+                        })
 
             if has_diff:
                 components["TA"] = {
