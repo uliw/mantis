@@ -48,6 +48,7 @@ Formulations and Citations
    (UNESCO 1981 equation of state).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -87,6 +88,10 @@ class CarbonateConstants:
     Ksp_mol_kg: float | np.ndarray    # (mol/kg-SW)^2
     ph_scale: str = "free"
     scale_factor: float | np.ndarray = 1.0  # (1 + St / Ks) conversion factor between Total and Free scales
+    Ksp_aragonite: float | np.ndarray = 0.0  # (mol/m^3)^2
+    Ksp_aragonite_mol_kg: float | np.ndarray = 0.0  # (mol/kg-SW)^2
+    Kw: float | np.ndarray = 0.0             # (mol/kg-SW)^2 on requested ph_scale
+    pKw: float | np.ndarray = 14.0
 
 
 def calc_total_sulfate(salinity: float | np.ndarray) -> float | np.ndarray:
@@ -322,53 +327,272 @@ def calc_seawater_density(
     return _maybe_scalar(rho)
 
 
+def _validate_ph_scale(ph_scale: str) -> str:
+    """Normalize and validate pH scale convention ('free' or 'total')."""
+    scale_norm = str(ph_scale).lower().strip()
+    if scale_norm not in ("free", "total"):
+        raise ValueError(f"Invalid ph_scale '{ph_scale}'. Supported scales are 'free' and 'total'.")
+    return scale_norm
+
+
+def _pressure_correction_factor(
+    delta_v: float | np.ndarray,
+    kappa: float | np.ndarray,
+    pressure_bar: float | np.ndarray,
+    temp_k: float | np.ndarray,
+) -> float | np.ndarray:
+    """Compute Millero (1995) hydrostatic pressure multiplier exp((-dV + 0.5*kappa*P)*P/(R*T))."""
+    ln_fac = (-delta_v + 0.5 * kappa * pressure_bar) * pressure_bar / (R_GAS_BAR * temp_k)
+    return _maybe_scalar(np.exp(ln_fac))
+
+
+def _total_to_free_scale(
+    k_total: float | np.ndarray,
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray,
+    pressure_bar: float | np.ndarray,
+    ph_scale: str,
+) -> tuple[float | np.ndarray, float | np.ndarray]:
+    """Convert a Total-scale dissociation constant to Free scale if requested."""
+    scale_norm = _validate_ph_scale(ph_scale)
+    ks_p = calc_bisulfate_constant(temp_c=temp_c, salinity=salinity, pressure_bar=pressure_bar)
+    st = calc_total_sulfate(salinity=salinity)
+    scale_factor = _maybe_scalar(1.0 + (st / ks_p))
+    if scale_norm == "free":
+        return _maybe_scalar(np.asarray(k_total, dtype=np.float64) / scale_factor), scale_factor
+    return _maybe_scalar(k_total), scale_factor
+
+
+def calc_water_constant(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+    ph_scale: str = "free",
+) -> float | np.ndarray:
+    """Calculate stoichiometric water ion product ``K_w`` in (mol/kg-SW)^2.
+
+    References
+    ----------
+    - Dickson, A. G., and Riley, J. P. (1979). The estimation of acid dissociation
+      constants in seawater media from potentiometric titrations with strong base.
+      I. The ionic product of water - Kw. Marine Chemistry, 7, 89-99.
+    - Millero, F. J. (1995). Thermodynamics of the carbon dioxide system in the oceans.
+      Geochimica et Cosmochimica Acta, 59(4), 661-677 (Table 9).
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+    sqrt_S = np.sqrt(S)
+
+    ln_kw_0 = (
+        148.9652
+        - 13847.26 / T_k
+        - 23.6521 * np.log(T_k)
+        + (-5.977 + 118.67 / T_k + 1.0495 * np.log(T_k)) * sqrt_S
+        - 0.01615 * S
+    )
+    delta_vw = -25.60 + 0.2324 * T_c - 0.0036246 * (T_c**2)
+    kappa_w = (-5.13 + 0.0794 * T_c) / 1000.0
+    kw_total = np.exp(ln_kw_0) * _pressure_correction_factor(delta_vw, kappa_w, P_bar, T_k)
+    kw_scaled, _ = _total_to_free_scale(kw_total, T_c, S, P_bar, ph_scale)
+    return kw_scaled
+
+
+def calc_aragonite_ksp(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+) -> float | np.ndarray:
+    """Calculate stoichiometric aragonite solubility product ``K'sp_aragonite`` in (mol/m^3)^2.
+
+    References
+    ----------
+    - Mucci, A. (1983). The solubility of calcite and aragonite in seawater.
+      American Journal of Science, 283(7), 780-799.
+    - Millero, F. J. (1979, 1995). Pressure correction for aragonite solubility.
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+
+    log_ksp_0 = (
+        -171.945
+        - 0.077993 * T_k
+        + 2903.293 / T_k
+        + 71.595 * np.log10(T_k)
+        + (-0.068393 + 0.0017276 * T_k + 88.135 / T_k) * np.sqrt(S)
+        - 0.10018 * S
+        + 0.0059415 * (S**1.5)
+    )
+    delta_v = -45.96 + 0.5304 * T_c
+    kappa = (-11.76 + 0.3692 * T_c) / 1000.0
+    ksp_mol_kg = (10.0**log_ksp_0) * _pressure_correction_factor(delta_v, kappa, P_bar, T_k)
+    rho_sw = calc_seawater_density(T_c, S)
+    return _maybe_scalar(ksp_mol_kg * (rho_sw**2))
+
+
+def calc_sulfide_constant(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+    ph_scale: str = "free",
+) -> float | np.ndarray:
+    """Calculate first stoichiometric dissociation constant ``K_a1`` of H2S in seawater (mol/kg-SW).
+
+    References
+    ----------
+    - Millero, F. J., Plese, T., and Fernandez, M. (1988). Limnology and Oceanography, 33, 269-274.
+    - Millero, F. J. (1995). Geochimica et Cosmochimica Acta, 59(4), 661-677 (Table 9).
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+
+    ln_k_0 = 225.838 - 13275.3 / T_k - 34.6435 * np.log(T_k) + 0.3449 * np.sqrt(S) - 0.0274 * S
+    delta_v = -14.80 + 0.0020 * T_c - 0.0004 * (T_c**2)
+    kappa = (2.89 + 0.054 * T_c) / 1000.0
+    k_total = np.exp(ln_k_0) * _pressure_correction_factor(delta_v, kappa, P_bar, T_k)
+    k_scaled, _ = _total_to_free_scale(k_total, T_c, S, P_bar, ph_scale)
+    return k_scaled
+
+
+def calc_ammonium_constant(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+    ph_scale: str = "free",
+) -> float | np.ndarray:
+    """Calculate stoichiometric dissociation constant of ammonium ``NH4+`` in seawater (mol/kg-SW).
+
+    References
+    ----------
+    - Yao, W., and Millero, F. J. (1995). Aquatic Geochemistry, 1, 53-88.
+    - Millero, F. J. (1995). Geochimica et Cosmochimica Acta, 59(4), 661-677 (Table 9).
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+    sqrt_S = np.sqrt(S)
+
+    ln_k_0 = (
+        -6285.33 / T_k
+        + 0.0001635 * T_k
+        - 0.25444
+        + (0.46532 - 123.7184 / T_k) * sqrt_S
+        + (-0.01992 + 3.17556 / T_k) * S
+    )
+    delta_v = -26.43 + 0.0889 * T_c - 0.000905 * (T_c**2)
+    kappa = (-5.03 + 0.0814 * T_c) / 1000.0
+    k_total = np.exp(ln_k_0) * _pressure_correction_factor(delta_v, kappa, P_bar, T_k)
+    k_scaled, _ = _total_to_free_scale(k_total, T_c, S, P_bar, ph_scale)
+    return k_scaled
+
+
+def calc_phosphate_constants(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+    ph_scale: str = "free",
+) -> tuple[float | np.ndarray, float | np.ndarray, float | np.ndarray]:
+    """Calculate stoichiometric phosphoric acid dissociation constants ``(Kp1, Kp2, Kp3)`` (mol/kg-SW).
+
+    References
+    ----------
+    - Dickson, A. G., et al. (2007). PICES Special Publication 3, Chap. 5.
+    - Millero, F. J. (1995). Geochimica et Cosmochimica Acta, 59(4), 661-677 (Table 9).
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+    sqrt_S = np.sqrt(S)
+
+    ln_kp1_0 = (
+        -4576.752 / T_k + 115.525 - 18.453 * np.log(T_k)
+        + (-106.736 / T_k + 0.69171) * sqrt_S
+        + (-0.65643 / T_k - 0.01844) * S
+    )
+    ln_kp2_0 = (
+        -8814.715 / T_k + 172.0883 - 27.927 * np.log(T_k)
+        + (-160.340 / T_k + 1.3566) * sqrt_S
+        + (0.37335 / T_k - 0.05778) * S
+    )
+    ln_kp3_0 = (
+        -3070.75 / T_k - 18.141
+        + (17.27039 / T_k + 2.81197) * sqrt_S
+        + (-44.99486 / T_k - 0.09984) * S
+    )
+
+    dv1 = -14.51 + 0.1211 * T_c - 0.000321 * (T_c**2)
+    k1_p = (-2.67 + 0.0427 * T_c) / 1000.0
+    dv2 = -23.12 + 0.1758 * T_c - 0.002647 * (T_c**2)
+    k2_p = (-5.15 + 0.0900 * T_c) / 1000.0
+    dv3 = -26.57 + 0.2020 * T_c - 0.003042 * (T_c**2)
+    k3_p = (-4.08 + 0.0714 * T_c) / 1000.0
+
+    kp1_tot = np.exp(ln_kp1_0) * _pressure_correction_factor(dv1, k1_p, P_bar, T_k)
+    kp2_tot = np.exp(ln_kp2_0) * _pressure_correction_factor(dv2, k2_p, P_bar, T_k)
+    kp3_tot = np.exp(ln_kp3_0) * _pressure_correction_factor(dv3, k3_p, P_bar, T_k)
+
+    kp1, _ = _total_to_free_scale(kp1_tot, T_c, S, P_bar, ph_scale)
+    kp2, _ = _total_to_free_scale(kp2_tot, T_c, S, P_bar, ph_scale)
+    kp3, _ = _total_to_free_scale(kp3_tot, T_c, S, P_bar, ph_scale)
+    return kp1, kp2, kp3
+
+
+def calc_silicate_constant(
+    temp_c: float | np.ndarray,
+    salinity: float | np.ndarray = 34.0,
+    pressure_bar: float | np.ndarray = 1.0,
+    ph_scale: str = "free",
+) -> float | np.ndarray:
+    """Calculate stoichiometric silicic acid dissociation constant ``K_Si`` in seawater (mol/kg-SW).
+
+    References
+    ----------
+    - Dickson, A. G., et al. (2007). PICES Special Publication 3, Chap. 5.
+    - Millero, F. J. (1995). Geochimica et Cosmochimica Acta, 59(4), 661-677 (Table 9).
+    """
+    T_c = _maybe_scalar(temp_c)
+    T_k = T_c + 273.15
+    S = _maybe_scalar(salinity)
+    P_bar = _maybe_scalar(pressure_bar)
+    I = 19.924 * S / (1000.0 - 1.005 * S)
+
+    ln_ksi_0 = (
+        -8904.2 / T_k
+        + 117.385
+        - 19.334 * np.log(T_k)
+        + (-458.79 / T_k + 3.5913) * np.sqrt(I)
+        + (188.74 / T_k - 1.5998) * I
+        + (-12.1652 / T_k + 0.07871) * (I**2)
+        + np.log(1.0 - 0.001005 * S)
+    )
+    delta_v = -29.48 + 0.1622 * T_c - 0.002608 * (T_c**2)
+    kappa = -2.84 / 1000.0
+    k_total = np.exp(ln_ksi_0) * _pressure_correction_factor(delta_v, kappa, P_bar, T_k)
+    k_scaled, _ = _total_to_free_scale(k_total, T_c, S, P_bar, ph_scale)
+    return k_scaled
+
+
 def calc_carbonate_constants(
     temp_c: float | np.ndarray,
     salinity: float | np.ndarray = 34.0,
     pressure_bar: float | np.ndarray = 1.0,
     ph_scale: str = "free",
 ) -> CarbonateConstants:
-    """Calculate K1, K2, and K'sp(calcite) corrected for temperature, salinity, pressure, and pH scale.
-
-    Parameters
-    ----------
-    temp_c : float or np.ndarray
-        Temperature in degrees Celsius (scalar or 1D depth profile).
-    salinity : float or np.ndarray, optional
-        Salinity in PSU (default: 34.0).
-    pressure_bar : float or np.ndarray, optional
-        Hydrostatic pressure in bars (default: 1.0 bar = ~10 m depth / sea surface).
-        Accepts a scalar or 1D depth profile ``P(z) = P_0 + rho_sw * g * z * 1e-5``.
-    ph_scale : str, optional
-        pH scale convention: 'free' (default) or 'total'.
-        - 'free': [H+] considers only free hydronium ions ([H+]_F).
-        - 'total': [H+] includes bisulfate ion pairs ([H+]_T = [H+]_F * (1 + St / Ks)).
-
-    Returns
-    -------
-    CarbonateConstants
-        Dataclass containing constants on both mol/m^3 (mmol/L) and mol/kg-SW scales.
-
-    References
-    ----------
-    - K1, K2 (Total scale): Lueker, Dickson, & Keeling (2000), Marine Chemistry 70: 105-119.
-    - Ksp: Mucci (1983), American Journal of Science 283: 780-799.
-    - Pressure corrections: Millero (1995), GCA 59: 661-677; Ingle (1975), Marine Chemistry 3: 301-319.
-    - Density: Millero & Poisson (1981), Deep Sea Research 28A: 625-629.
-    - Free vs Total pH scale conversion: Dickson (1990), J. Chem. Thermodyn. 22: 113-127;
-      Dickson et al. (2007), Guide to best practices for ocean CO2 measurements, PICES Spec. Publ. 3.
-
-    """
+    """Calculate K1, K2, Kw, K'sp(calcite), and K'sp(aragonite) corrected for T, S, P, and pH scale."""
     T_c = _maybe_scalar(temp_c)
     T_k = T_c + 273.15
     S = _maybe_scalar(salinity)
     P_bar = _maybe_scalar(pressure_bar)
-    scale_norm = str(ph_scale).lower().strip()
-    if scale_norm not in ("free", "total"):
-        raise ValueError(f"Invalid ph_scale '{ph_scale}'. Supported scales are 'free' and 'total'.")
+    scale_norm = _validate_ph_scale(ph_scale)
 
     # 1. First and Second Dissociation Constants of Carbonic Acid at 1 atm (LDK00)
-    # Total pH scale, in mol/kg-SW
     pK1_0 = (
         3633.86 / T_k
         - 61.2172
@@ -387,33 +611,19 @@ def calc_carbonate_constants(
     )
     K2_0 = 10.0 ** (-pK2_0)
 
-    # Pressure correction for K1 and K2 (Millero 1995)
     deltaV1 = -25.5 + 0.1271 * T_c
     Kappa1 = (-3.08 + 0.0877 * T_c) / 1000.0
-    lnK1fac = (-deltaV1 + 0.5 * Kappa1 * P_bar) * P_bar / (R_GAS_BAR * T_k)
-    K1_mol_kg_total = K1_0 * np.exp(lnK1fac)
+    K1_mol_kg_total = K1_0 * _pressure_correction_factor(deltaV1, Kappa1, P_bar, T_k)
 
     deltaV2 = -15.82 - 0.0219 * T_c
     Kappa2 = (1.13 - 0.1475 * T_c) / 1000.0
-    lnK2fac = (-deltaV2 + 0.5 * Kappa2 * P_bar) * P_bar / (R_GAS_BAR * T_k)
-    K2_mol_kg_total = K2_0 * np.exp(lnK2fac)
+    K2_mol_kg_total = K2_0 * _pressure_correction_factor(deltaV2, Kappa2, P_bar, T_k)
 
-    # 2. Conversion between Total scale and Free scale:
-    # [H+]_T = [H+]_F * (1 + St / Ks)
-    # K_free = K_total / (1 + St / Ks)
-    Ks_P = calc_bisulfate_constant(temp_c=T_c, salinity=S, pressure_bar=P_bar)
-    St = calc_total_sulfate(salinity=S)
-    scale_factor = 1.0 + (St / Ks_P)
+    # 2. Conversion between Total scale and Free scale
+    K1_mol_kg, scale_factor = _total_to_free_scale(K1_mol_kg_total, T_c, S, P_bar, scale_norm)
+    K2_mol_kg, _ = _total_to_free_scale(K2_mol_kg_total, T_c, S, P_bar, scale_norm)
 
-    if scale_norm == "free":
-        K1_mol_kg = K1_mol_kg_total / scale_factor
-        K2_mol_kg = K2_mol_kg_total / scale_factor
-    else:
-        K1_mol_kg = K1_mol_kg_total
-        K2_mol_kg = K2_mol_kg_total
-
-    # 3. Calcite Stoichiometric Solubility Product at 1 atm (Mucci 1983)
-    # in (mol/kg-SW)^2  (invariant with respect to pH scale)
+    # 3. Calcite & Aragonite Stoichiometric Solubility Products (Mucci 1983 + Ingle/Millero)
     logKsp_0 = (
         -171.9065
         - 0.077993 * T_k
@@ -423,20 +633,15 @@ def calc_carbonate_constants(
         - 0.07711 * S
         + 0.0041249 * (S**1.5)
     )
-    Ksp_0 = 10.0**logKsp_0
-
-    # Pressure correction for Calcite Ksp (Ingle 1975, Millero 1979/1995)
     deltaVKCa = -48.76 + 0.5304 * T_c
     KappaKCa = (-11.76 + 0.3692 * T_c) / 1000.0
-    lnKspfac = (-deltaVKCa + 0.5 * KappaKCa * P_bar) * P_bar / (R_GAS_BAR * T_k)
-    Ksp_mol_kg = Ksp_0 * np.exp(lnKspfac)
+    Ksp_mol_kg = (10.0**logKsp_0) * _pressure_correction_factor(deltaVKCa, KappaKCa, P_bar, T_k)
 
-    # 4. Seawater Density and Conversion to MANTIS Units
-    # For H+ speciation in [H+] = 10^-pH, K1 and K2 are in mol/kg-SW.
-    # For Ksp = [Ca2+][CO32-], concentrations are in mol/m^3 (= mmol/L), so:
-    # Ksp (mol/m^3)^2 = Ksp (mol/kg-SW)^2 * rho_sw^2
     rho_sw = calc_seawater_density(T_c, S)  # kg/m^3
     Ksp_m3 = Ksp_mol_kg * (rho_sw**2)
+    Ksp_arag_m3 = calc_aragonite_ksp(temp_c=T_c, salinity=S, pressure_bar=P_bar)
+    Ksp_arag_mol_kg = Ksp_arag_m3 / (rho_sw**2)
+    Kw_mol_kg = calc_water_constant(temp_c=T_c, salinity=S, pressure_bar=P_bar, ph_scale=scale_norm)
 
     return CarbonateConstants(
         temp_c=T_c,
@@ -454,28 +659,55 @@ def calc_carbonate_constants(
         Ksp_mol_kg=_maybe_scalar(Ksp_mol_kg),
         ph_scale=scale_norm,
         scale_factor=_maybe_scalar(scale_factor),
+        Ksp_aragonite=_maybe_scalar(Ksp_arag_m3),
+        Ksp_aragonite_mol_kg=_maybe_scalar(Ksp_arag_mol_kg),
+        Kw=_maybe_scalar(Kw_mol_kg),
+        pKw=_maybe_scalar(-np.log10(Kw_mol_kg)),
     )
 
 
+def _scalar_val(v: float | np.ndarray) -> float:
+    arr = np.asarray(v, dtype=np.float64)
+    return float(arr.flat[0]) if arr.ndim > 0 else float(arr)
+
+
+def _water_ta_scalar(h_plus: float, const: CarbonateConstants, include_water: bool) -> tuple[float, float]:
+    """Return ``(ta_water_mol_m3, oh_mol_m3)`` at scalar ``h_plus``."""
+    kw = _scalar_val(getattr(const, "Kw", 0.0))
+    rho = _scalar_val(getattr(const, "rho_sw", 1025.0))
+    if not include_water or kw <= 0.0:
+        return 0.0, 0.0
+    oh = rho * (kw / max(h_plus, 1e-16))
+    h_m3 = rho * h_plus
+    return oh - h_m3, oh
+
+
 def solve_carbonate_speciation_from_dic_ph(
-    dic: float, ph: float, const: CarbonateConstants
+    dic: float,
+    ph: float,
+    const: CarbonateConstants,
+    include_water: bool = True,
+    non_carb_ta_fn: Callable[[float], float] | None = None,
 ) -> dict[str, float]:
-    """Calculate full carbonate speciation given DIC and pH."""
+    """Calculate full carbonate speciation given DIC and pH (including water & non-carb TA)."""
     h_plus = 10.0 ** (-float(ph))
-    K1 = const.K1
-    K2 = const.K2
+    K1 = _scalar_val(const.K1)
+    K2 = _scalar_val(const.K2)
     dic_val = float(dic)
 
     denom = h_plus**2 + K1 * h_plus + K1 * K2
     co2 = dic_val * (h_plus**2) / denom
     hco3 = dic_val * (K1 * h_plus) / denom
     co3 = dic_val * (K1 * K2) / denom
-    ta = hco3 + 2.0 * co3
+    ta_w, oh = _water_ta_scalar(h_plus, const, include_water)
+    ta_nc = float(non_carb_ta_fn(h_plus)) if non_carb_ta_fn is not None else 0.0
+    ta = hco3 + 2.0 * co3 + ta_w + ta_nc
 
     return {
         "DIC": dic_val,
         "pH": float(ph),
         "Hplus": float(h_plus),
+        "OH": float(oh),
         "TA": float(ta),
         "CO2": float(co2),
         "HCO3": float(hco3),
@@ -484,32 +716,71 @@ def solve_carbonate_speciation_from_dic_ph(
 
 
 def solve_carbonate_speciation_from_ta_dic(
-    ta: float, dic: float, const: CarbonateConstants
+    ta: float,
+    dic: float,
+    const: CarbonateConstants,
+    include_water: bool = True,
+    non_carb_ta_fn: Callable[[float], float] | None = None,
 ) -> dict[str, float]:
-    """Calculate full carbonate speciation given TA and DIC by solving the exact quadratic."""
+    """Calculate full carbonate speciation given TA and DIC."""
     ta_val = float(ta)
     dic_val = float(dic)
-    K1 = float(const.K1)
-    K2 = float(const.K2)
+    K1 = _scalar_val(const.K1)
+    K2 = _scalar_val(const.K2)
+    kw = _scalar_val(getattr(const, "Kw", 0.0))
+    use_newton = (include_water and kw > 0.0) or (non_carb_ta_fn is not None)
 
+    # Initial guess from pure carbonate quadratic
     a = max(ta_val, 1e-12)
     b = K1 * (ta_val - dic_val)
     c_term = K1 * K2 * (ta_val - 2.0 * dic_val)
-
     disc = max(b**2 - 4.0 * a * c_term, 0.0)
     h_plus = float((-b + np.sqrt(disc)) / (2.0 * a))
     h_plus = max(h_plus, 1e-14)
-    ph = float(-np.log10(h_plus))
 
+    if use_newton:
+        rho = _scalar_val(getattr(const, "rho_sw", 1025.0))
+        if ta_val <= 0.0:
+            h_plus = max(-ta_val / max(rho, 1.0), 1e-7)
+        elif h_plus < 1e-10:
+            h_plus = 1e-8
+        eps_ln = 1e-6
+        for _ in range(40):
+            h_cur = min(max(h_plus, 1e-14), 1.0)
+            denom_c = h_cur**2 + K1 * h_cur + K1 * K2
+            num_c = dic_val * (K1 * h_cur + 2.0 * K1 * K2)
+            ta_c = num_c / denom_c
+            dnum_c = dic_val * K1 * h_cur
+            ddenom_c = (2.0 * h_cur + K1) * h_cur
+            dta_c = (dnum_c * denom_c - num_c * ddenom_c) / (denom_c**2)
+
+            ta_w, _ = _water_ta_scalar(h_cur, const, include_water)
+            ta_nc = float(non_carb_ta_fn(h_cur)) if non_carb_ta_fn is not None else 0.0
+
+            h_pert = h_cur * float(np.exp(eps_ln))
+            ta_w_p, _ = _water_ta_scalar(h_pert, const, include_water)
+            ta_nc_p = float(non_carb_ta_fn(h_pert)) if non_carb_ta_fn is not None else 0.0
+            d_rest = ((ta_w_p + ta_nc_p) - (ta_w + ta_nc)) / eps_ln
+
+            f_val = ta_c + ta_w + ta_nc - ta_val
+            df_val = min(dta_c + d_rest, -1e-18)
+            delta_ln = max(min(-f_val / df_val, 2.5), -2.5)
+            h_plus = min(max(h_cur * float(np.exp(delta_ln)), 1e-14), 1.0)
+            if abs(delta_ln) < 1e-12:
+                break
+
+    ph = float(-np.log10(h_plus))
     denom = h_plus**2 + K1 * h_plus + K1 * K2
     co2 = dic_val * (h_plus**2) / denom
     hco3 = dic_val * (K1 * h_plus) / denom
     co3 = dic_val * (K1 * K2) / denom
+    _, oh = _water_ta_scalar(h_plus, const, include_water)
 
     return {
         "DIC": dic_val,
         "pH": ph,
         "Hplus": float(h_plus),
+        "OH": float(oh),
         "TA": ta_val,
         "CO2": float(co2),
         "HCO3": float(hco3),
@@ -518,19 +789,26 @@ def solve_carbonate_speciation_from_ta_dic(
 
 
 def solve_carbonate_speciation_from_ta_ph(
-    ta: float, ph: float, const: CarbonateConstants
+    ta: float,
+    ph: float,
+    const: CarbonateConstants,
+    include_water: bool = True,
+    non_carb_ta_fn: Callable[[float], float] | None = None,
 ) -> dict[str, float]:
-    """Calculate full carbonate speciation given TA and pH."""
+    """Calculate full carbonate speciation given TA and pH (including water & non-carb TA)."""
     ta_val = float(ta)
     h_plus = 10.0 ** (-float(ph))
-    K1 = const.K1
-    K2 = const.K2
+    K1 = _scalar_val(const.K1)
+    K2 = _scalar_val(const.K2)
 
     denom = h_plus**2 + K1 * h_plus + K1 * K2
     alpha1 = K1 * h_plus / denom
     alpha2 = K1 * K2 / denom
     denom_ta = alpha1 + 2.0 * alpha2
-    dic_val = ta_val / max(denom_ta, 1e-14)
+    ta_w, oh = _water_ta_scalar(h_plus, const, include_water)
+    ta_nc = float(non_carb_ta_fn(h_plus)) if non_carb_ta_fn is not None else 0.0
+    ta_carb = ta_val - ta_w - ta_nc
+    dic_val = ta_carb / max(denom_ta, 1e-14)
 
     co2 = dic_val * (h_plus**2) / denom
     hco3 = dic_val * (K1 * h_plus) / denom
@@ -540,6 +818,7 @@ def solve_carbonate_speciation_from_ta_ph(
         "DIC": float(dic_val),
         "pH": float(ph),
         "Hplus": float(h_plus),
+        "OH": float(oh),
         "TA": ta_val,
         "CO2": float(co2),
         "HCO3": float(hco3),
@@ -553,26 +832,10 @@ def adjust_for_calcite_equilibrium(
     ta: float | None = None,
     ph: float | None = None,
     const: CarbonateConstants | None = None,
+    include_water: bool = True,
+    non_carb_ta_fn: Callable[[float], float] | None = None,
 ) -> tuple[dict[str, float], str]:
-    """Adjust carbonate boundary conditions to achieve exact calcite equilibrium (Omega = 1.0).
-
-    Thermodynamic Principle:
-    -------------------------
-    At calcite equilibrium:
-        Omega = [Ca2+] * [CO32-] / K'sp = 1.0
-        ==> [CO32-]_eq = K'sp / [Ca2+]
-
-    Supported Combinations (exit if Ca2 is not defined or <= 0):
-    1. pH & DIC given  -> adjust TA
-    2. pH & TA given   -> adjust DIC
-    3. DIC & TA given  -> adjust pH (and align TA/DIC to exact equilibrium)
-
-    Returns
-    -------
-    Tuple[Dict[str, float], str]
-        (speciation_dict, human_readable_adjustment_description)
-
-    """
+    """Adjust carbonate boundary conditions to achieve exact calcite equilibrium (Omega = 1.0)."""
     if ca2_top is None or float(ca2_top) <= 0.0:
         raise ValueError(
             "[MANTIS ERROR] Carbonate equilibrium chemistry requires species 'Ca2' "
@@ -583,40 +846,37 @@ def adjust_for_calcite_equilibrium(
         raise ValueError("[MANTIS ERROR] CarbonateConstants must be provided.")
 
     ca2_val = float(ca2_top)
-    co3_eq = float(const.Ksp_calcite) / ca2_val
-    K1 = float(const.K1)
-    K2 = float(const.K2)
-
-    has_ph = ph is not None
-    has_dic = dic is not None
-    has_ta = ta is not None
+    co3_eq = _scalar_val(const.Ksp_calcite) / ca2_val
+    K1 = _scalar_val(const.K1)
+    K2 = _scalar_val(const.K2)
 
     # Case 1: pH & DIC given -> adjust TA
     if ph is not None and dic is not None and ta is None:
         dic_val = float(dic)
-        # alpha2 required to produce co3_eq
         alpha2_target = co3_eq / max(dic_val, 1e-12)
         if alpha2_target >= 1.0:
             raise ValueError(
                 f"[MANTIS ERROR] DIC={dic_val} mol/m^3 is too low to satisfy [CO32-]_eq={co3_eq:.4e} mol/m^3."
             )
-        # Solve for H+ from alpha2: K1*K2 / (h+^2 + K1*h+ + K1*K2) = alpha2
         a = alpha2_target
         b = alpha2_target * K1
         c_term = (alpha2_target - 1.0) * K1 * K2
         disc = max(b**2 - 4.0 * a * c_term, 0.0)
-        h_plus_eq = (-b + np.sqrt(disc)) / (2.0 * a)
+        h_plus_eq = float((-b + np.sqrt(disc)) / (2.0 * a))
         ph_eq = float(-np.log10(h_plus_eq))
 
         denom = h_plus_eq**2 + K1 * h_plus_eq + K1 * K2
         co2_eq = dic_val * (h_plus_eq**2) / denom
         hco3_eq = dic_val * (K1 * h_plus_eq) / denom
-        ta_eq = float(hco3_eq + 2.0 * co3_eq)
+        ta_w, oh_eq = _water_ta_scalar(h_plus_eq, const, include_water)
+        ta_nc = float(non_carb_ta_fn(h_plus_eq)) if non_carb_ta_fn is not None else 0.0
+        ta_eq = float(hco3_eq + 2.0 * co3_eq + ta_w + ta_nc)
 
         spec = {
             "DIC": dic_val,
             "pH": ph_eq,
             "Hplus": float(h_plus_eq),
+            "OH": float(oh_eq),
             "TA": ta_eq,
             "CO2": float(co2_eq),
             "HCO3": float(hco3_eq),
@@ -632,17 +892,42 @@ def adjust_for_calcite_equilibrium(
     # Case 2: pH & TA given -> adjust DIC
     elif ph is not None and ta is not None and dic is None:
         ta_val = float(ta)
-        # From TA = [HCO3-] + 2[CO32-]eq  ==> [HCO3-]eq = TA - 2[CO32-]eq
-        hco3_eq = ta_val - 2.0 * co3_eq
-        if hco3_eq <= 0:
-            raise ValueError(
-                f"[MANTIS ERROR] TA={ta_val} mol/m^3 is too low for [CO32-]_eq={co3_eq:.4e} mol/m^3."
-            )
-        # From K2 = h+ * [CO32-] / [HCO3-]  ==> h+ = K2 * [HCO3-] / [CO32-]
-        h_plus_eq = K2 * hco3_eq / co3_eq
-        ph_eq = float(-np.log10(h_plus_eq))
+        kw = _scalar_val(getattr(const, "Kw", 0.0))
+        if not ((include_water and kw > 0.0) or (non_carb_ta_fn is not None)):
+            hco3_eq = ta_val - 2.0 * co3_eq
+            if hco3_eq <= 0:
+                raise ValueError(
+                    f"[MANTIS ERROR] TA={ta_val} mol/m^3 is too low for [CO32-]_eq={co3_eq:.4e} mol/m^3."
+                )
+            h_plus_eq = K2 * hco3_eq / co3_eq
+            oh_eq = 0.0
+        else:
+            # Solve TA(H) = (H/K2)*co3_eq + 2*co3_eq + ta_water(H) + ta_nc(H) == ta_val
+            # Note dTA/d(ln H) = (H/K2)*co3_eq + d(ta_water + ta_nc)/d(ln H); sign can vary, so use dTA/dlnH carefully:
+            # Actually TA increases as H decreases (dTA/d(ln H) < 0) except (H/K2)*co3_eq?! Wait:
+            # At fixed [CO32-] = co3_eq, [HCO3-] = [H+]*co3_eq / K2 INCREASES with [H+], while non_carb_ta DECREASES!
+            # Solve via safeguarded Newton + bisection in pH in [2, 13]
+            def _f_ta(h_try: float) -> float:
+                tw, _ = _water_ta_scalar(h_try, const, include_water)
+                tnc = float(non_carb_ta_fn(h_try)) if non_carb_ta_fn is not None else 0.0
+                return (h_try / K2) * co3_eq + 2.0 * co3_eq + tw + tnc - ta_val
 
-        # co2 = h+ * [HCO3-] / K1
+            h_guess = max((ta_val - 2.0 * co3_eq) * K2 / co3_eq, 1e-11)
+            h_plus_eq = min(max(h_guess, 1e-13), 1e-3)
+            eps_ln = 1e-6
+            for _ in range(40):
+                f0 = _f_ta(h_plus_eq)
+                if abs(f0) < 1e-12:
+                    break
+                df = (_f_ta(h_plus_eq * float(np.exp(eps_ln))) - f0) / eps_ln
+                if abs(df) < 1e-18:
+                    break
+                step = max(min(-f0 / df, 2.0), -2.0)
+                h_plus_eq = min(max(h_plus_eq * float(np.exp(step)), 1e-14), 1e-2)
+            hco3_eq = h_plus_eq * co3_eq / K2
+            _, oh_eq = _water_ta_scalar(h_plus_eq, const, include_water)
+
+        ph_eq = float(-np.log10(h_plus_eq))
         co2_eq = h_plus_eq * hco3_eq / K1
         dic_eq = float(co2_eq + hco3_eq + co3_eq)
 
@@ -650,6 +935,7 @@ def adjust_for_calcite_equilibrium(
             "DIC": dic_eq,
             "pH": ph_eq,
             "Hplus": float(h_plus_eq),
+            "OH": float(oh_eq),
             "TA": ta_val,
             "CO2": float(co2_eq),
             "HCO3": float(hco3_eq),
@@ -662,11 +948,10 @@ def adjust_for_calcite_equilibrium(
         )
         return spec, msg
 
-    # Case 3: DIC & TA given -> adjust pH
+    # Case 3: DIC & TA given -> adjust pH and TA
     elif dic is not None and ta is not None and ph is None:
         dic_val = float(dic)
         ta_orig = float(ta)
-        # alpha2 required to produce co3_eq
         alpha2_target = co3_eq / max(dic_val, 1e-12)
         if alpha2_target >= 1.0:
             raise ValueError(
@@ -676,18 +961,21 @@ def adjust_for_calcite_equilibrium(
         b = alpha2_target * K1
         c_term = (alpha2_target - 1.0) * K1 * K2
         disc = max(b**2 - 4.0 * a * c_term, 0.0)
-        h_plus_eq = (-b + np.sqrt(disc)) / (2.0 * a)
+        h_plus_eq = float((-b + np.sqrt(disc)) / (2.0 * a))
         ph_eq = float(-np.log10(h_plus_eq))
 
         denom = h_plus_eq**2 + K1 * h_plus_eq + K1 * K2
         co2_eq = dic_val * (h_plus_eq**2) / denom
         hco3_eq = dic_val * (K1 * h_plus_eq) / denom
-        ta_eq = float(hco3_eq + 2.0 * co3_eq)
+        ta_w, oh_eq = _water_ta_scalar(h_plus_eq, const, include_water)
+        ta_nc = float(non_carb_ta_fn(h_plus_eq)) if non_carb_ta_fn is not None else 0.0
+        ta_eq = float(hco3_eq + 2.0 * co3_eq + ta_w + ta_nc)
 
         spec = {
             "DIC": dic_val,
             "pH": ph_eq,
             "Hplus": float(h_plus_eq),
+            "OH": float(oh_eq),
             "TA": ta_eq,
             "CO2": float(co2_eq),
             "HCO3": float(hco3_eq),
