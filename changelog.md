@@ -6,6 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 
+## [0.11.0] - 2026-12-04
+
+### Added
+
+- **Chemical Formula Parser & Reaction Translator (`chemistry.py`, `reaction_translator.py`)**:
+  - Added recursive-descent chemical formula parsing with ionic charge notation, acid-base helpers, and LaTeX (`mhchem`) formatting.
+  - Added canonical reaction parsing, strict elemental and charge balance validation, and automatic projection of biogeochemical reactions onto transport state variables (including `DIC` and `TA`).
+- **Species-Resolved Diffusion (`diff_lib.py`, `model.py`, `monolithic_solver.py`, `solvers_numba.py`, `species_parser.py`)**:
+  - Implemented species-resolved molecular diffusion with cross-diffusion terms in the monolithic solver, including full block-tridiagonal matrix packing with configurable bandwidth, `Hplus`/`OH` default diffusion coefficients, and per-species `diffusion`/`diff_coeff_function` metadata support.
+- **Expanded Seawater Thermodynamics (`seawater_carbonate.py`, `diff_lib.py`)**:
+  - Added total boron (`calc_total_boron`) and borate dissociation (`calc_borate_constant`) calculations, water ion product (`Kw`) with pressure corrections, aragonite solubility (`Ksp_aragonite`), and dissociation constants for sulfide, ammonium, phosphoric acid, and silicic acid.
+  - Added water ionization (`Hplus`/`OH`) contributions to carbonate speciation, TA, and species-resolved flux calculations.
+- **Schema Fingerprinting & Reporting (`generate_equation_system.py`, `report_generator.py`)**:
+  - Added schema fingerprinting and carbonate chemistry override support in equation system generation.
+  - Enhanced simulation reports with `mhchem` LaTeX reaction formatting and transport projection summaries.
+- **Test Coverage**:
+  - Added comprehensive unit and integration tests for species-resolved diffusion and multi-acid alkalinity (`tests/test_species_resolved_diffusion.py`), chemical formula/reaction parsing and translation (`tests/test_chemistry_and_translation.py`), and zeroth-order reaction rates (`tests/test_generate_equation_system.py`).
+
+### Changed
+
+- **Canonical Balanced Reactions & Species Charges (Breaking Change) (`reaction_translator.py`, `species_parser.py`, `generate_equation_system.py`)**:
+  - Reaction equations must now be written as element- and charge-balanced canonical chemical equations (with explicit `H+`/`OH-` and ionic formulas/charges on species such as `SO4^2-`, `Fe^2+`, `HS-`), replacing manual `DIC`/`TA` stoichiometric terms in reaction strings.
+- **Declarative Carbonate System Configuration (Breaking Change) (`species_parser.py`, `model.py`)**:
+  - `speciation["carbonate_system"]` now auto-synthesizes carbonate system species (`DIC`, `TA`, `CO2`, `HCO3`, `CO3`, `Hplus`, `OH`, `pH`) from top boundary conditions (e.g., `bc_top: {"DIC": ..., "pH": ...}`), replacing manual `DIC`/`TA`/`Hplus` species entries and `primary`/`controls` keys.
+  - Enhanced acid-base speciation definitions with preset and `pKa` expansion support and stricter validation.
+- **Examples, Reference Outputs & Tutorials**:
+  - Updated all bundled examples, reference CSVs/SVGs, and tutorials (`Tutorial_1`, `Tutorial_2`, `Tutorial_4`, `getting_help.md`) to use canonical reactions, declarative carbonate speciation, and species-resolved diffusion.
+  - Removed the superseded `src/mantis/examples/velde_et_al_2016/fe2_explicit/` example and remaining tracked generated `*_equations.py` files; added `*.png` to `.gitignore`.
+
+### Fixed
+
+- **Zeroth-Order Reactions (`generate_equation_system.py`)**:
+  - Fixed rate, master coefficient, and isotope fractionation calculations for `reaction_order=0` reactions so rates are independent of reactant concentrations.
+- **Carbonate Speciation & Typing (`model.py`, `seawater_carbonate.py`, `diff_lib.py`, `monolithic_solver.py`, `errors.py`)**:
+  - Improved Newton-Raphson stability in carbonate equilibrium adjustments, pH detection logic, and boundary condition consistency checks.
+  - Fixed type annotations across boundary speciation, transport stencils, and `Sequence` imports, and cleaned up code style (`live_plot_lib.py`, `plot_data_new.py`, `parallel_video.py`).
+
 ## [0.10.0] - 2026-12-03
 
 ### Added
