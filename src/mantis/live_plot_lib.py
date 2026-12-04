@@ -22,8 +22,8 @@ import queue
 import signal
 import sys
 import time
-from typing import TYPE_CHECKING, Any
 from multiprocessing.process import BaseProcess
+from typing import TYPE_CHECKING, Any
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -440,7 +440,7 @@ class LivePlotter:
                                 flush=True,
                             )
                             writer.setup(fig, str(self.video_path), dpi=300)
-                            setattr(writer, "_saving", True)
+                            writer._saving = True
                         try:
                             writer.grab_frame()
                         except Exception as ge:
