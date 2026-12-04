@@ -3841,7 +3841,7 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
 
 
 def evaluate_boundary_speciation(
-    bc_map: dict[str, dict[str, Any]],
+    bc_map: dict[str, Any] | None,
     mp: Any,
     side: str = "top",
     fallback_state: dict[str, float] | None = None,

@@ -238,7 +238,7 @@ def build_native_1d_transport_stencil(
     dx: np.ndarray,
     phi: Any,
     D_cell: np.ndarray,
-    w: float,
+    w: float | np.ndarray,
     bc_props: dict[str, Any],
     D_irr: np.ndarray | None = None,
     solid_scheme: str = "powerlaw",
