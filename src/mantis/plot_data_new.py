@@ -431,7 +431,7 @@ def _load_measured_data(measured_data_path):
     ----
     measured_data_path: Path to the CSV file.
 
-    Returns:
+    Returns
     -------
     pd.DataFrame or None: Loaded data or None if path not provided/invalid.
 
@@ -456,7 +456,7 @@ def _setup_subplot_axes(ax_main, subplot_config):
     ax_main: The primary matplotlib axis.
     subplot_config: Configuration dictionary for this subplot.
 
-    Returns:
+    Returns
     -------
     tuple: (ax_main, right_axes_list) where right_axes_list is [(ax, config_key, series_idx, series), ...]
 
@@ -499,7 +499,7 @@ def _get_xaxis_data(df, subplot_config):
     df: Data source.
     subplot_config: Subplot configuration.
 
-    Returns:
+    Returns
     -------
     tuple: (x_data, x_label)
 
@@ -525,7 +525,7 @@ def _draw_series(ax, x_data, series_list, df2):
     series_list: List of series configurations.
     df2: Measured data DataFrame.
 
-    Returns:
+    Returns
     -------
     tuple: (lines, labels)
 
@@ -810,7 +810,8 @@ def _unpack_species_entry(entry):
 def _extract_base_entity(name):
     """Extract the canonical chemical entity/species from a variable name.
 
-    Examples:
+    Examples
+    --------
         'd34S_SO4' -> 'SO4'
         'd18O_SO4' -> 'SO4'
         'd_SO4'    -> 'SO4'
@@ -2380,9 +2381,9 @@ def broken_axis(ax, *args, **kwargs):
 broken_y = broken_axis
 
 # Attach as methods to matplotlib.axes.Axes
-setattr(plt.Axes, "exclude_y", exclude_y)
-setattr(plt.Axes, "broken_axis", broken_axis)
-setattr(plt.Axes, "broken_y", broken_axis)
+plt.Axes.exclude_y = exclude_y
+plt.Axes.broken_axis = broken_axis
+plt.Axes.broken_y = broken_axis
 
 
 def _apply_matplotlib_options(ax, options):
@@ -2394,7 +2395,8 @@ def _apply_matplotlib_options(ax, options):
     options: String or list/tuple containing matplotlib method calls.
              Separated by commas if multiple calls are within a single string.
 
-    Examples:
+    Examples
+    --------
                  "set_ylim(1e-10, 1e-5), set_title('My Title')"
                  ["broken_axis(-45, -35, 20, 30)"]
                  ["set_ylim(-55, 30)", "exclude_y(-4, 20)"]
