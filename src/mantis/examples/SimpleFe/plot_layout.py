@@ -122,6 +122,6 @@ solid_species = solid_species([
 ])
 
 plot_panels = [
-    [liquid_species_1, liquid_species_2, liquid_species_3,  liquid_species_4],
+    [liquid_species_1, liquid_species_2, liquid_species_3, liquid_species_4],
     [solid_species],
 ]

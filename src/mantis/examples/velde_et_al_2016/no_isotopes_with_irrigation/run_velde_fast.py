@@ -33,14 +33,12 @@ Usage:
 """
 
 from mantis import DiageneticModel
-from mantis.diff_lib import get_total_delta
 
 if __name__ == "__main__":
     # 1. Initialize model (automatically detects species.py, reactions, etc. in same dir,
     # and derives experiment name from the script filename 'run_velde_model')
     model = DiageneticModel(
         reactions="reactions.py",
-        equations="equations.py",
         constants="kinetic_constants_fast.py",
         layout="plot_layout.py",
     )

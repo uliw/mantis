@@ -22,6 +22,7 @@ Usage:
 """
 
 from pathlib import Path
+
 from mantis import DiageneticModel
 
 

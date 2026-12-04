@@ -34,9 +34,11 @@ Only species/properties that exist both in the model and in the measured dataset
 """
 
 from pathlib import Path
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
+
 from mantis.diff_lib import make_grid_from_sections
 
 DIR = Path(__file__).resolve().parent
@@ -61,8 +63,8 @@ sim_ph = state["pH"]
 # 4. Total CaCO3 in wt%
 # Solid phase in mantis is in mol/m^3_solid.
 # mw_CaCO3 = 100.086 g/mol, dry bulk density rho_s = 2.5 g/cm^3
-# wt% = C_solid [mol/m^3] * 100.086 / (2.5 * 10000)
-sim_caco3_wt = (state["Calcite"] + state["Aragonite"]) * 100.086 / 25000.0
+# wt% = C_solid [mol/m^3] * 100.086 / (2.6 * 10000)
+sim_caco3_wt = (state["Calcite"] + state["Aragonite"]) * 100.086 / 26000.0
 
 # 5. Create 2x4 Multi-panel Plot
 fig, axs = plt.subplots(2, 4, figsize=(16, 9), sharey=True)

@@ -37,7 +37,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "bc_top": {"Dirichlet": 27.8},  # mM from salinity
@@ -71,11 +71,11 @@ species = {
     "Ca2": {
         "phase": "liquid",
         "include": True,
-        "formula": "Ca",
+        "formula": "Ca^2+",
         "diff_coeff_function": "diff_coeff",
-        "diffusion": {"m0": 4.19, "m1": 0.231},
+        "diffusion": {"m0": 3.6, "m1": 0.179},
         "bc_top": {"Dirichlet": 10.1},  # mM from salinity
-        "bc_bot": {"Dirichlet": 3.5},
+        "bc_bot": {"Dirichlet": 3.95},
         "prefill": True,
     },
     "DIC": {
@@ -93,7 +93,7 @@ species = {
     "TA": {
         "phase": "liquid",
         "include": True,
-        "formula": "HCO3",
+        "formula": "HCO3-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": "DIC",
         "bc_top": {"Dirichlet": 4.76},  # Table 1: TA_carb (2.26) + HS- (2.5) = 4.76 mM
@@ -115,7 +115,7 @@ species = {
     "TNH4": {
         "phase": "liquid",
         "include": True,
-        "formula": "NH4",
+        "formula": "NH3",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 10.7, "m1": 0.365},
         "bc_top": {"Dirichlet": 0.100},  # Table 1: 100 uM
@@ -125,7 +125,7 @@ species = {
     "TBOH4": {
         "phase": "liquid",
         "include": True,
-        "formula": "H3BO3",
+        "formula": "B(OH)3",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 5.60, "m1": 0.228},  # Boudreau (1997) Table 4.6 for B(OH)3
         "bc_top": {"Dirichlet": 0.4185},  # Uppstrom (1974) at 34.3 PSU, rho_sw = 1027.2 kg/m^3
@@ -133,24 +133,12 @@ species = {
         "prefill": True,
     },
     # -------------------------------------------------------------------------
-    # Diagnostic Speciation Solutes (Not transported dynamically)
-    # -------------------------------------------------------------------------
-    "Hplus": {
-        "phase": "liquid",
-        "include": False,
-        "formula": "H",
-        "bc_top": {"Dirichlet": 7.5},
-        "prefill": True,
-    },
-    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
-    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
-    # -------------------------------------------------------------------------
     # Solid Mineral & Particulate Species (Burial Only)
     # -------------------------------------------------------------------------
     "POC_fast": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O(NH3)0.151(H3PO4)0.0094",
         "diffusion": None,
         "bc_top": {"Robin": "55 umol/(cm^2 * yr)"},
         # Steady-state exponential decay: C0 * exp(-(k/w)*z)
@@ -161,7 +149,7 @@ species = {
     "POC_slow": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O(NH3)0.151(H3PO4)0.0094",
         "diffusion": None,
         "bc_top": {"Robin": "26 umol/(cm^2 * yr)"},
         # C0 = 26 / (w * (1 - phi)) = 3636.4 mol/m^3_solid, k/w = 3e-4 / 0.0275 = 1.0909 m^-1
@@ -198,10 +186,8 @@ speciation = {
     "carbonate_system": {
         "type": "carbonate_system",
         "primary": {"dic": "DIC", "ta": "TA"},
-        "species": ["Hplus", "CO3", "HCO3"],
         "pressure": 79.03,  # 78.0 atm = 79.03 bar (Table 1)
         "salinity": 34.3,  # 34.30 PSU bottom water salinity
-        "adjust_omega": False,  # Retain exact boundary values without forcing calcite equilibrium
         "ph_scale": "total",
         "controls": ["DIC", "TA"],
         "DIC": 2.53,
@@ -214,12 +200,14 @@ speciation = {
         "species": {
             "HS": {
                 "phase": "liquid",
+                "formula": "HS-",
                 "fraction": "Ka1 / (Hplus + Ka1)",
                 "include_in_TA": 1.0,
                 "diffusion": {"m0": 10.4, "m1": 0.273},
             },
             "H2S": {
                 "phase": "liquid",
+                "formula": "H2S",
                 "fraction": "Hplus / (Hplus + Ka1)",
                 "diffusion": {"m0": 8.74, "m1": 0.417},
             },
@@ -232,12 +220,14 @@ speciation = {
         "species": {
             "BOH4": {
                 "phase": "liquid",
+                "formula": "B(OH)4-",
                 "fraction": "KB / (Hplus + KB)",
                 "include_in_TA": 1.0,
                 "diffusion": {"m0": 5.04, "m1": 0.205},
             },
             "BOH3": {
                 "phase": "liquid",
+                "formula": "B(OH)3",
                 "fraction": "Hplus / (Hplus + KB)",
                 "diffusion": {"m0": 5.60, "m1": 0.228},
             },

@@ -40,7 +40,6 @@ if __name__ == "__main__":
     # and derives experiment name from the script filename 'run_velde_model')
     model = DiageneticModel(
         reactions="reactions.py",
-        equations="equations.py",
         constants="kinetic_constants_fast.py",
         layout="plot_layout.py",
     )
@@ -54,7 +53,7 @@ if __name__ == "__main__":
             ["4.0 cm", "50 cm", "0.05 mm", "1.0 cm"],
         ],
         t_end="2 kyr",
-        dt_max="10 year",
+        dt_max="1 kyear",
         temp=[10.0, 10.0],
         salinity=35.0,
         pressure=1.013,

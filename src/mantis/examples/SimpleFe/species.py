@@ -93,7 +93,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.99, "m1": 0.231},  # Boudreau (1997) temperature parameters
         # In Du (2023), SO4 has a Robin boundary condition with a 0.05 cm diffusive boundary layer (delta = 0.05 cm)
@@ -113,51 +113,13 @@ species = {
         "phase": "mixed",
         "basis": "porewater",
         "include": True,
-        "formula": "Fe2",
+        "formula": "Fe^2+",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 3.31, "m1": 0.150},
         # Surface boundary condition: in Du (2023), TFe_dis0 = 2.95e-5 mM and FTFe_ads0 = 0.
         # The total lumped iron at the SWI is TFe0 = TFe_dis0 * (1 + K_ads * POC0 * dstopw) ~ 5.46e-5 mM.
         "bc_top": {"Dirichlet": "5.4574e-5 mmol/l"},
         "prefill": True,
-    },
-
-    # -------------------------------------------------------------------------
-    # Carbonate System & Dynamic Porewater pH
-    # -------------------------------------------------------------------------
-    "DIC": {
-        "phase": "liquid",
-        "include": True,
-        "formula": "CO2",
-        "diff_coeff_function": "diff_coeff",
-        "diffusion": {"m0": 5.06, "m1": 0.275},
-        "bc_top": {"Dirichlet": 2.345},
-        "prefill": True,
-    },
-    "TA": {
-        "phase": "liquid",
-        "include": True,
-        "formula": "HCO3",
-        "diff_coeff_function": "diff_coeff",
-        "diffusion": "DIC",                          # Inherit DIC diffusion profile
-        "bc_top": {"Dirichlet": 2.329},
-        "prefill": True,
-    },
-    "Hplus": {
-        "phase": "liquid",
-        "include": False,
-        "formula": "H",
-        "bc_top": {"Dirichlet": 7.59},
-    },
-
-    # -------------------------------------------------------------------------
-    # Diagnostic Solutes
-    # --------------------------------------------------------------------------
-    "Ca2": {
-        "phase": "liquid",
-        "include": False,
-        "formula": "Ca",
-        "bc_top": {"Dirichlet": 10.3},    # 10.3 mM typical seawater Ca2+
     },
 }
 
@@ -168,17 +130,14 @@ species = {
   
 speciation = {
     # -------------------------------------------------------------------------
-    # Marine Carbonate System Speciation (DIC + TA -> CO3, HCO3, Hplus, pH)
+    # Marine Carbonate System Speciation (DIC + pH -> TA, CO2, HCO3, CO3, pH)
     # -------------------------------------------------------------------------
     "carbonate_system": {
         "type": "carbonate_system",
-        "primary": {"dic": "DIC", "ta": "TA"},
-        "species": ["Hplus", "CO3", "HCO3"],
+        "bc_top": {"DIC": 2.345, "pH": 7.59},
         "pressure": 50.0,       # 500 m water depth (~50 bar hydrostatic pressure)
         "salinity": 35.0,       # 35 PSU bottom water salinity
-        "adjust_omega": False,  # Retain exact boundary values without forcing calcite equilibrium
         "ph_scale": "free",
-        "controls": ["DIC", "pH"],
     },
 
     # -------------------------------------------------------------------------
@@ -192,15 +151,17 @@ speciation = {
             "beta_Cl": 0.4292,     # 10^-0.12 * 0.5658 M Cl- inorganic complex
             "beta_SO4": 0.00912,   # 10^0.96 / 1000 (mol/m^3)^-1 for FeSO4 complex
             "beta_CO3": 4.4668,    # 10^3.65 / 1000 (mol/m^3)^-1 for FeCO3 complex
-            "beta_FeHS": 251.1886, # 10^5.4 / 1000 (mol/m^3)^-1 for soluble FeHS+ complex
+            "beta_FeHS": 251.1886,  # 10^5.4 / 1000 (mol/m^3)^-1 for soluble FeHS+ complex
         },
         "species": {
             "Fe2_dis": {
                 "phase": "liquid",
+                "formula": "Fe^2+",
                 "fraction": "1.0 / (1.0 + KFe_ads * POC * dstopw)",
             },
             "Fe2_liq": {
                 "phase": "liquid",
+                "formula": "Fe^2+",
                 "fraction": "1.0 / ((1.0 + KFe_ads * POC * dstopw) * (1.0 + beta_Cl + beta_SO4 * SO4 + beta_CO3 * CO3 + beta_FeHS * HS))",
             },
         },
@@ -215,10 +176,12 @@ speciation = {
         "constants": {"pKa1": 6.8912},
         "species": {
             "HS": {
+                "formula": "HS-",
                 "fraction": "Ka1 / (Hplus + Ka1)",
                 "include_in_TA": 1.0,
             },
             "H2S": {
+                "formula": "H2S",
                 "fraction": "Hplus / (Hplus + Ka1)",
             },
         },

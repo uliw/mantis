@@ -26,12 +26,10 @@ Usage:
 """
 
 from mantis import DiageneticModel
-from mantis.diff_lib import get_total_delta
 
 if __name__ == "__main__":
     model = DiageneticModel(
         reactions="reactions.py",
-        equations="equations.py",
         constants="kinetic_constants.py",
         layout="plot_layout.py",
     )
@@ -41,13 +39,13 @@ if __name__ == "__main__":
         grid_setup=[  # start, stop, start_dz, stop_dz
             ["0 cm", "100 cm", "2 mm", "2 mm"],
         ],
-        t_end="2 kyr", # max run time 
-        dt_max="1 year", # max dt 
-        temp=[10.0, 10.1], # temperature field 
-        salinity=35.0, # bottom-water salinity (PSU)
-        pressure=1.013, # SWI total pressure (bar)
-        w="0.2 cm/yr", # sedimentation rate 
-        phi=0.8, # porosity 
+        t_end="2 kyr",  # max run time 
+        dt_max="1 year",  # max dt 
+        temp=[10.0, 10.1],  # temperature field 
+        salinity=35.0,  # bottom-water salinity (PSU)
+        pressure=1.013,  # SWI total pressure (bar)
+        w="0.2 cm/yr",  # sedimentation rate 
+        phi=0.8,  # porosity 
     )
 
     # Allow CLI argument overrides (e.g. --video, --solver-tol)

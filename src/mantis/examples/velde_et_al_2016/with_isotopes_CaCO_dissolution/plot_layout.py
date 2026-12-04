@@ -20,7 +20,7 @@ plot_layout.py
 
 Declarative layout configuration for diagenetic modeling results (Velde et al. 2016, with isotopes).
 """
-from mantis import liquid_species, solid_species, isotopes, reaction_rates
+from mantis import isotopes, liquid_species, reaction_rates, solid_species
 
 # ----  color map and plot style setup  --- #
 colormap = "default"
@@ -32,15 +32,16 @@ colormap_override = {
 liquid_species_1 = liquid_species({
     # "scale": "log",
     "species": [
-        #"O2",
+        # "O2",
         # "SO4",
-        # "H2S_tot",
+        "H2S_tot",
+        "HS",
         # "Fe2_liq",
         "Ca2",
         "TA",
         "DIC",
     ],
-    #"lim": (1e-6, 50),
+    # "lim": (1e-6, 50),
     "units": "mmol/l",
 })
 
@@ -59,13 +60,13 @@ pH = solid_species([
         "scale": "lin",
         "units": "pH",
         "species": ["pH"],
-        #"lim": (6.5, 9),
+        # "lim": (6.5, 9),
     },
     {
         "scale": "lin",
         "units": r"$\Omega$",
         "species": ["Omega_calcite"],
-        #"lim": (6.5, 9),
+        # "lim": (6.5, 9),
     }
 ])
 
@@ -80,7 +81,7 @@ reaction_rates_1 = reaction_rates(
 
 # ----  isotope data panel  --- #
 isotopes_1 = isotopes({
-    "species": ["d34S_SO4", "d34S_H2S_tot", "d34S_FeS"],
+    "species": ["d34S_SO4", "d34S_H2S_tot", "d34S_HS", "d34S_FeS"],
     "lim": (-45, -37, 20, 30),  # broken y-axis: exclude -37 to 20
 })
 

@@ -56,6 +56,8 @@ par of the reaction-transport martrix (i.e., where include = True).
 """
 
 
+pH = 7.5
+
 species = {
     # -------------------------------------------------------------------------
     # Dissolved Liquid Species (Porewater Transport)
@@ -63,7 +65,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "bc_top": {"Dirichlet": 28.235728},
@@ -88,24 +90,13 @@ species = {
     },
 
     # -------------------------------------------------------------------------
-    # Diagnostic Speciation Solutes
-    # -------------------------------------------------------------------------
-    "Hplus": {
-        "phase": "liquid",
-        "include": False,
-        "formula": "H",
-        "bc_top": {"Dirichlet": 7.5},  # Single source of truth for porewater pH
-        "prefill": True,
-    },
-
-    # -------------------------------------------------------------------------
     # Mixed / Lumped Species (Porewater + Sorbed Solid)
     # -------------------------------------------------------------------------
     "Fe2_total": {
         "phase": "mixed",
         "basis": "porewater",
         "include": True,
-        "formula": "Fe2",
+        "formula": "Fe^2+",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 3.31, "m1": 0.15},
         "bc_top": {"Dirichlet": 0.0},
@@ -117,14 +108,14 @@ species = {
     "POC_fast": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "365.25 umol/(cm^2 * yr)"},
     },
     "POC_slow": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "182.625 umol/(cm^2 * yr)"},
     },
@@ -142,9 +133,6 @@ species = {
         "diffusion": None,
         "bc_top": {"Robin": 0.0},
     },
-    # External / Reaction Balance Species (Excluded from transport)
-    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
-    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
 }
 
 
@@ -160,11 +148,13 @@ speciation = {
         "species": {
             "HS": {
                 "phase": "liquid",
+                "formula": "HS-",
                 "fraction": "1.0",
                 "include_in_TA": 1.0,
             },
             "H2S": {
                 "phase": "liquid",
+                "formula": "H2S",
                 "fraction": "0.0",
             },
         },

@@ -37,7 +37,7 @@ species = {
         "phase": "mixed",
         "basis": "porewater",
         "include": True,
-        "formula": "Fe",
+        "formula": "Fe^2+",
         "diffusion": {"m0": 3.31, "m1": 0.150},
         "isotopes": {"Fe2_total_54": "Fe"},
         "bc_top": {"Dirichlet": 1.0, "d56Fe": 0.0},

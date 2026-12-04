@@ -48,7 +48,6 @@ Each key in the `species` dictionary represents a chemical species name:
 - delta_threshold: (Optional) Minimum concentration threshold for calculating delta values (mmol/L).
 """
 
-import numpy as np
 
 """
 Most species are covered by the diff_coeff function with the m0, m1 parameter listed in
@@ -62,7 +61,7 @@ species = {
     "POC": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "3065 umol/(cm^2 * yr)"},
     },
@@ -72,7 +71,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "bc_top": {"Dirichlet": 28.2},
@@ -84,9 +83,6 @@ species = {
         "formula": "H2S",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 10.4, "m1": 0.273},
-        "bc_top": {"Dirichlet": 0.0},  #
+        "bc_top": {"Dirichlet": 0.0},
     },
-    # External / Reaction Balance Species (Excluded from transport)
-    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
-    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
 }

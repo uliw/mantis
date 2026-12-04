@@ -113,7 +113,7 @@ model.configure(
     -   **Context**: Additional porewater fluid advection velocity (e.g., `"10 cm/yr"` upwards in methane seep or cold vent systems).
     -   **When to set**: Essential for cold vents, groundwater discharge, or compaction-driven upward advection.
 -   `phi` (float | dict | callable | list | ndarray, default: `0.8`):
-    -   **Context**: Sediment porosity. May be a constant float, a `dict` defining an exponential compaction profile (keys: `"top"`, `"bottom"` / `"inf"`, and `"half_depth"` / `"z_half"` or `"decay"` / `"z_decay"`, which automatically calls [`compute_porosity_profile`](#org9f1ebc4)), a callable `phi(z)` accepting depth coordinates `z` [m], or a pre-computed `list` / `ndarray` matching the grid length. Note that passing a `list` or `ndarray` uses the values directly without calling `compute_porosity_profile`; Mantis provides [`compute_porosity_profile`](#org9f1ebc4) to compute exponential depth profiles directly.
+    -   **Context**: Sediment porosity. May be a constant float, a `dict` defining an exponential compaction profile (keys: `"top"`, `"bottom"` / `"inf"`, and `"half_depth"` / `"z_half"` or `"decay"` / `"z_decay"`, which automatically calls [`compute_porosity_profile`](#orgcb9cd8a)), a callable `phi(z)` accepting depth coordinates `z` [m], or a pre-computed `list` / `ndarray` matching the grid length. Note that passing a `list` or `ndarray` uses the values directly without calling `compute_porosity_profile`; Mantis provides [`compute_porosity_profile`](#orgcb9cd8a) to compute exponential depth profiles directly.
     -   **When to set**: Set based on core measurements. Porosity scales solute inventories and governs tortuosity corrections ($D_{\text{sed}} = D_0 / (1 - \ln \phi^2)$).
 -   `temp` (float | list, required):
     -   **Context**: Sediment temperature [°C]. Can be a constant or a two-element list `[T_top, T_bottom]` to impose a linear geothermal gradient. Must be explicitly set via `model.configure(...)` (Mantis exits with an error if omitted).
@@ -123,7 +123,9 @@ model.configure(
 -   `pressure` (float | str, required):
     -   **Context**: Total pressure at the sediment-water interface (SWI) in bar (accepts Pint unit strings such as `"50 bar"`, `"1 atm"`, `"500 dbar"`). Must be explicitly set via `model.configure(...)` or inside `speciation["carbonate_system"]["pressure"]` (Mantis exits with an error if omitted; standalone `diff_lib` helpers default to `1.0` bar). Combined with seawater density to form the hydrostatic pressure depth profile $P(z) = P<sub>0</sub> + &rho;<sub>\text{sw}</sub> g z &times; 10<sup>-5</sup>\\ \text{bar}$. Precedence: `model.configure(...)` > `speciation["carbonate_system"]["pressure"]`.
 -   `pH` (float, default: `7.5`):
-    -   **Context**: Master sediment pH. Passed to `get_reaction_constants` and used in speciation/solubility calculations.
+    -   **Context**: Fixed sediment pH when `carbonate_system` is not enabled (can also be set at module level as `pH = 7.5` in `species.py`). Passed to `get_reaction_constants` and used in acid-base speciation/solubility calculations.
+-   `carbonate_equilibrium_chemistry` (dict, optional):
+    -   **Keys**: `"bc_top"` (any two of `DIC`, `TA`, `pH`), `"bc_bot"`, `"salinity"`, `"pressure"`, `"ph_scale"` (`"free"` or `"total"`), `"adjust_omega"` (`bool`, default `False` — only adjusts boundary `TA~/~DIC~/~pH` to $\Omega_{\text{calcite}} = 1$ when explicitly set `True`, which requires `Ca2`), `"water_ionization"` (`bool`, default `True`), `"include_borate"` (`bool`, default `False`). Typically declared directly under `speciation["carbonate_system"]` in `species.py`.
 -   `diffusive_boundary_layer` / `dbl` (str | float, default: `0.0`):
     -   **Context**: Stagnant boundary layer thickness above the sediment-water interface (e.g., `"1 mm"`). Free-water transport across the DBL uses molecular diffusion ($D_{\text{mol}} \cdot (1 - \ln \phi_0^2)$) only, without biodiffusion.
     -   **When to set**: Include when modeling micro-sensor benthic chamber experiments or low-energy deep-sea environments where DBL controls solute influx.
@@ -237,11 +239,10 @@ def get_reaction_constants(pH: float, phi: float) -> dict:
         "POC_fast": "10 1/year",
         "K_SO4": "0.9 umol/cm^3",
         "FeS_sp": "10**-3.5 mol/l",
-        "Hplus": f"{10 ** (-pH)} mol/l",
     }
 ```
 
--   `pH` (float): Column pH passed from model configuration; allows dynamic calculation of $\text{H}^+$ concentration and pH-dependent mineral solubilities.
+-   `pH` (float): Column pH passed from model configuration (`pH` in `species.py` or `model.configure`); allows calculation of pH-dependent mineral solubilities or kinetic constants (when dynamic carbonate chemistry is enabled, MANTIS automatically uses spatially resolved `c.Hplus` and depth-dependent `Ksp_calcite` / `Ksp_aragonite`).
 -   `phi` (float | ndarray): Sediment porosity; enables porosity-dependent rate adjustments.
 -   **When to modify**: Adjust this file whenever calibrating reaction rates against empirical concentration profiles, testing parameter sensitivities, or altering chemical equilibrium constants.
 

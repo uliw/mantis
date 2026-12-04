@@ -59,8 +59,7 @@ Total Alkalinity (TA). Each reaction's proton production/consumption is mapped t
   • Producing 1 mole of H+ consumes 1 mole of TA (e.g. -1 TA in FeS precipitation).
 """
 
-from typing import Dict, List, Any
-
+from typing import Any
 
 limiters = {
     # Base implicit limiter definitions: 1.0 / (C + K)
@@ -71,14 +70,14 @@ limiters = {
     "SO4": "1.0 / (c.SO4 + K_SO4)",
 }
 
-reactions: List[Dict[str, Any]] = [
+reactions: list[dict[str, Any]] = [
     # -------------------------------------------------------------------------
     # 1. Dissimilatory Iron Reduction (DIR; RFeOOHPOC)
     # CH2O + 4 FeOOH + 8 H+ -> CO2 + 4 Fe2+ + 7 H2O
     # -------------------------------------------------------------------------
     {
         "reaction_name": "iron_reduction_poc",
-        "reaction": "POC + 4 FeOOH -> DIC + 4 Fe2_total + 8 TA",
+        "reaction": "POC + 4 FeOOH + 7 H+ -> 4 Fe2_total + HCO3- + 6 H2O",
         "k_value_name": "k_POC",
         "ref_species": "POC",
         "limiters": ["FeOOH"],
@@ -86,11 +85,11 @@ reactions: List[Dict[str, Any]] = [
 
     # -------------------------------------------------------------------------
     # 2. Organoclastic Sulfate Reduction (OSR; RSO4POC)
-    # 2 CH2O + SO4^2- + 2 H+ -> 2 CO2 + H2S + 2 H2O
+    # 2 CH2O + SO4^2- -> 2 HCO3- + HS- + H+
     # -------------------------------------------------------------------------
     {
         "reaction_name": "sulfate_reduction_poc",
-        "reaction": "2 POC + SO4 -> 2 DIC + H2S_tot + 2 TA",
+        "reaction": "2 POC + SO4^2- -> 2 HCO3- + HS- + H+",
         "k_value_name": "k_POC",
         "ref_species": "POC",
         "limiters": ["SO4"],
@@ -103,7 +102,7 @@ reactions: List[Dict[str, Any]] = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "iron_oxide_sulfide_oxidation",
-        "reaction": "2 FeOOH + H2S_tot -> 2 Fe2_total + 4 TA",
+        "reaction": "2 FeOOH + H2S_tot + 4 H+ -> 2 Fe2_total + S0 + 4 H2O",
         "k_value_name": "k_FeOOHH2S",
         "ref_species": "H2S_tot",
     },
@@ -115,7 +114,7 @@ reactions: List[Dict[str, Any]] = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "FeS_precipitation_dissolution",
-        "reaction": "Fe2_liq + HS -> FeS",
+        "reaction": "Fe2_liq + HS- <-> FeS + H+",
         "k_value_name": {
             "precipitation": "FeS_isp",
             "dissolution": "FeS_isd",

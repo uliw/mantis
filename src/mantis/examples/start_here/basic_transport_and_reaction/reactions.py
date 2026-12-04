@@ -54,7 +54,7 @@ reactions = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "sulfate_reduction",
-        "reaction": "2 POC + SO4 -> H2S_tot",
+        "reaction": "2 POC + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
         "k_value_name": "POC",
         "limiters": ["SO4"],
     },

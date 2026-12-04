@@ -98,7 +98,9 @@ if __name__ == "__main__":
 
 ### Defining the species that participate in the model
 
-The species file contains all the information we need to know about a species. This includes the type (solid, liquid, or mixed), diffusion coefficients, boundary conditions, the chemical formula, as well as a field that decides whether a species is part of the transport reactions. Most dissolved species use the built-in `diff_coeff` function with the `m0, m1` parameters listed in Table 4.6 of Boudreau (1997), automatically applying seawater viscosity scaling (from `seawater_viscosity` at the configured `salinity` and hydrostatic `pressure` profile) and the tortuosity factor $1 - ln(&phi;<sup>2</sup>)$. Note that `temp`, `salinity`, and `pressure` must be explicitly configured via `model.configure(...)` (while standalone calls to `diff_coeff` and `boudreau_o2` default to freshwater `S=0.0` PSU and `P=1.0` bar). For dissolved $\text{O}_2$, MANTIS also provides the viscosity-corrected built-in `boudreau_o2` function (`"diff_coeff_function": "boudreau_o2"`). Note that diffusion coefficients are only needed for species that are part of the reaction-transport matrix (i.e., where include = True). As before, all properties are defined in a dictionary. Unless a lower boundary condition is specified, it defaults to a zero gradient Neumann condition. The `prefill` parameter determines if the initial species concentration across the modeling domain is set to the upper boundary condition or to zero. Note that &ldquo;CO2&rdquo; and &ldquo;H2O&rdquo; need to be present, even though they do not appear in the model directly.
+The species file contains all the information we need to know about a species. This includes the type (solid, liquid, or mixed), diffusion coefficients, boundary conditions, the chemical formula (including ionic charges such as `"SO4^2-"`, `"Fe^2+"`, `"Ca^2+"` for dissolved ions), as well as a field that decides whether a species is part of the transport reactions. Most dissolved species use the built-in `diff_coeff` function with the `m0, m1` parameters listed in Table 4.6 of Boudreau (1997), automatically applying seawater viscosity scaling (from `seawater_viscosity` at the configured `salinity` and hydrostatic `pressure` profile) and the tortuosity factor $1 - ln(&phi;<sup>2</sup>)$. Note that `temp`, `salinity`, and `pressure` must be explicitly configured via `model.configure(...)` (while standalone calls to `diff_coeff` and `boudreau_o2` default to freshwater `S=0.0` PSU and `P=1.0` bar). For dissolved $\text{O}_2$, MANTIS also provides the viscosity-corrected built-in `boudreau_o2` function (`"diff_coeff_function": "boudreau_o2"`). Note that diffusion coefficients are only needed for species that are part of the reaction-transport matrix (i.e., where `include = True`). As before, all properties are defined in a dictionary. Unless a lower boundary condition is specified, it defaults to a zero gradient Neumann condition. The `prefill` parameter determines if the initial species concentration across the modeling domain is set to the upper boundary condition or to zero.
+
+**Built-in balancing species:** Common reaction-balancing species—water (`H2O`), protons/hydroxide (`H+`, `OH-`), carbonate species (`CO2`, `H2CO3`, `HCO3-`, `CO3^2-`), and inert end-products (`N2`, `H2`, `S0`)—are built into MANTIS. You **do not** need to add dummy `"include": False` entries for them in `species.py` simply to make your chemical equations balance (and `H2O` itself is optional when a reaction balances modulo water, though writing it explicitly is good practice).
 
 ```jupyter-python
 
@@ -107,7 +109,7 @@ species = {
     "POC": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "3065 umol/(cm^2 * yr)"},
     },
@@ -117,7 +119,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "bc_top": {"Dirichlet": 28.2},
@@ -129,11 +131,8 @@ species = {
         "formula": "H2S",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 10.4, "m1": 0.273},
-        "bc_top": {"Dirichlet": 0.0},  #
+        "bc_top": {"Dirichlet": 0.0},
     },
-    # External / Reaction Balance Species (Excluded from transport)
-    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
-    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
 }
 ```
 
@@ -190,7 +189,7 @@ The sediment age profile $A(z)$ is computed automatically from 1D advective-diff
 
 ### Setting up reactions
 
-Microbial sulfate reduction rates are sensitive to sulfate concentrations, so in the reactions file, we first define a limiter for `SO4`. This is followed by a list of dictionaries that define the reactions of the model. The reaction name is arbitrary, but the chemical reaction can only use names that are defined in the species file. An important limitation is that the stoichiometric must be integer numbers. The kinetic constant name must exist in the kinetic constants file, the limiters parameter will only accept values that are defined in the `limiters` dictionary. A note on limiters. The canonical form of writing a limiter is
+Microbial sulfate reduction rates are sensitive to sulfate concentrations, so in the reactions file, we first define a limiter for `SO4`. This is followed by a list of dictionaries that define the reactions of the model. The reaction name is arbitrary, and chemical equations are written in **canonical, element- and charge-balanced form** (using declared species names from `species.py`, ionic formula shorthands such as `SO4^2-`, `HCO3-`, `CO3^2-`, `H+`, or built-in balancing species like `CO2` and `H2O`). Stoichiometric coefficients may be integers, decimals, or simple fractions (e.g., `1/2 O2`). Legacy explicit `TA` and `DIC` tokens are not used in reaction strings—MANTIS automatically validates elemental, charge, and redox conservation and projects canonical stoichiometry onto `DIC` and `TA` when carbonate chemistry is active. The kinetic constant name must exist in the kinetic constants file, and the limiters parameter will only accept values that are defined in the `limiters` dictionary. A note on limiters. The canonical form of writing a limiter is
 
 \begin{equation}
 \frac{[SO_4]}{[SO_4]+ K}
@@ -216,7 +215,7 @@ reactions = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "sulfate_reduction_slow",
-        "reaction": "2 POC + SO4 -> H2S_tot",
+        "reaction": "2 POC + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
         "k_value_name": "POC",
         "limiters": ["SO4"],
         "inhibitors": None,
@@ -227,19 +226,19 @@ reactions = [
 
 ### How Mantis determines reaction order
 
-By default, Mantis assigns reaction order based on the number of reactants in the reaction stoichiometry:
+By default, Mantis assigns reaction order based on the number of active tracked reactants in the reaction stoichiometry (built-in balancing species such as `H+` and `H2O` do not inflate kinetic reaction order):
 
--   **Single-reactant reactions** (e.g. `POC -> DIC`) are treated as **first-order**: $$ R = k \cdot [A] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
--   **Multiple-reactant reactions** (e.g. `CH4 + SO4 -> H2S_tot + DIC`) follow **second-order** mass-action kinetics: $$ R = k \cdot [A] \cdot [B] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
+-   **Single-reactant reactions** (e.g. `POC + O2 -> CO2 + H2O` with fixed oxidant or `POC -> CH4 + CO2` / single tracked reactant) are treated as **first-order**: $$ R = k \cdot [A] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
+-   **Multiple-reactant reactions** (e.g. `CH4 + SO4^2- -> HCO3- + HS- + H2O`) follow **second-order** mass-action kinetics: $$ R = k \cdot [A] \cdot [B] \cdot \prod \text{limiters} \cdot \prod \text{inhibitors} $$
 
 You can explicitly override this default for any reaction by specifying the `reaction_order` property (values: `0`, `1`, or `2`):
 
--   `"reaction_order": 0`: Zero-order in reactant concentrations ($R = k \cdot \prod \text{limiters} \cdot \prod \text{inhibitors}$). This is essential for mineral precipitation or dissolution governed purely by saturation state ($\Omega - 1$), where the reaction stoichiometry determines PDE mass balance and phase coupling, but the kinetic rate law must not multiply reactant concentrations:
+-   `"reaction_order": 0`: Zero-order in reactant concentrations ($R = k \cdot \prod \text{limiters} \cdot \prod \text{inhibitors}$). This is essential for mineral precipitation or dissolution governed purely by saturation state ($\Omega - 1$), where the reaction stoichiometry determines PDE mass balance and phase coupling, but the kinetic rate law must not multiply reactant concentrations (for single-line reversible equilibrium/saturation with `<->`, see Tutorial 2):
     
     ```python
     {
         "reaction_name": "calcite_precipitation",
-        "reaction": "Ca2 + DIC + 2 TA -> CaCO3",
+        "reaction": "Ca^2+ + CO3^2- -> CaCO3",
         "k_value_name": "k_calcite_precip",
         "limiters": ["calcite_precip_limiter"],
         "reaction_order": 0,  # Rate is purely k * limiter(Omega - 1)

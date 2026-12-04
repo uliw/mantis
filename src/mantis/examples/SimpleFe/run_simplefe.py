@@ -76,6 +76,7 @@ Usage:
 """
 
 from pathlib import Path
+
 from mantis import DiageneticModel
 
 
@@ -88,7 +89,6 @@ def main():
         species="species.py",
         reactions="reactions.py",
         constants="kinetic_constants.py",
-        equations="equations.py",
         layout="plot_layout.py",
     )
 

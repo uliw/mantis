@@ -82,7 +82,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "isotopes": {"SO4_S32": "S"},
@@ -113,7 +113,7 @@ species = {
     "Hplus": {
         "phase": "liquid",
         "include": False,
-        "formula": "H",
+        "formula": "H+",
         "bc_top": {"Dirichlet": 7.5},  # Single source of truth for porewater pH
         "prefill": True,
     },
@@ -124,7 +124,7 @@ species = {
         "phase": "mixed",
         "basis": "porewater",
         "include": True,
-        "formula": "Fe2",
+        "formula": "Fe^2+",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 3.31, "m1": 0.15},
         "bc_top": {"Dirichlet": 0.0},
@@ -135,7 +135,7 @@ species = {
     "POC_fast": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "365.25 umol/(cm^2 * yr)", "d13C": -28},
         "isotopes": {"POC_fast_C12": "C"},
@@ -143,7 +143,7 @@ species = {
     "POC_slow": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "182.625 umol/(cm^2 * yr)", "d13C": -28},
         "isotopes": {"POC_slow_C12": "C"},
@@ -166,7 +166,7 @@ species = {
     "Ca2": {
         "phase": "liquid",
         "include": True,
-        "formula": "Ca",
+        "formula": "Ca^2+",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.19, "m1": 0.231},
         "bc_top": {"Dirichlet": 10.1},  # mM from salinity
@@ -185,7 +185,7 @@ species = {
     "TA": {
         "phase": "liquid",
         "include": True,
-        "formula": "HCO3",
+        "formula": "HCO3-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": "DIC",
         "bc_top": {"Dirichlet": 2.2},  # Table 1: TA_carb (2.26) + HS- (2.5) = 4.76 mM
@@ -202,9 +202,6 @@ species = {
         "prefill": True,
         "isotopes": {"CaCO3_C12": "C"},
     },
-    # External / Reaction Balance Species (Excluded from transport)
-    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
-    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
 }
 
 
@@ -223,12 +220,14 @@ speciation = {
         "species": {
             "HS": {
                 "phase": "liquid",
+                "formula": "HS-",
                 "fraction": "Ka1 / (Hplus + Ka1)",
                 "include_in_TA": 1.0,
                 "isotopes": {"HS_S32": "S"},
             },
             "H2S": {
                 "phase": "liquid",
+                "formula": "H2S",
                 "fraction": "Hplus / (Hplus + Ka1)",
                 "isotopes": {"H2S_S32": "S"},
             },
@@ -249,10 +248,9 @@ speciation = {
     "carbonate_system": {
         "type": "carbonate_system",
         "primary": {"dic": "DIC", "ta": "TA"},
-        "species": ["Hplus", "CO3", "HCO3"],
         "pressure": 1.013,  # SWI pressure in bar
         "salinity": 35.0,  # 35 PSU bottom water salinity
-        "adjust_omega": True,  # Retain exact boundary values without forcing calcite equilibrium
+        "adjust_omega": True,  # Adjust boundary TA/pH to calcite equilibrium (Omega = 1.0)
         "ph_scale": "free",
         "controls": ["DIC", "pH"],
     },
