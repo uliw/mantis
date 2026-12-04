@@ -286,7 +286,7 @@ speciation = {
 The example in ~examples/chromatographic_fractionation~ shows how to set up equilibrium fractionation effects between a sorbed and liquid phase like $\ce{Fe2+}$ 
 
 ** Dynamic pH and Carbonate Chemistry
-Mantis solves the transport equations for Dissolved Inorganic Carbon (~DIC~) and Total Alkalinity (~TA~) as conservative master state variables rather than transporting free $\ce{H+}$ directly, and computes porewater pH, $\ce{CO2}$, $\ce{HCO3-}$, \ce{CO3^2-}, $\ce{H+}$, and $\ce{OH-}$ (including water self-ionization $K_w$ by default) iteratively at every cell.
+Mantis solves the transport equations for Dissolved Inorganic Carbon (~DIC~) and Total Alkalinity (~TA~) as conservative master state variables rather than transporting free $\ce{H+}$ directly, and computes porewater pH, $\ce{CO2}$, $\ce{HCO3-}$, $\ce{CO3^2-}$, $\ce{H+}$, and $\ce{OH-}$ (including water self-ionization $K_w$ by default) iteratively at every cell.
 
 Crucially, *you never write ~TA~ or ~DIC~ in reaction equations*. Instead, every reaction is written in *canonical, element- and charge-balanced form*, and MANTIS automatically validates conservation and translates each reaction linearly into ~DIC~ and ~TA~ space:
 #+BEGIN_SRC jupyter-python
