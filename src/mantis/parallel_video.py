@@ -23,8 +23,8 @@ import queue
 import signal
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any
 from multiprocessing.process import BaseProcess
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import pandas as pd
