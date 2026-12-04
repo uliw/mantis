@@ -129,13 +129,13 @@ species = {{
         "phase": "mixed",
         "basis": "porewater",
         "include": True,
-        "formula": "Fe",
+        "formula": "Fe^2+",
         "diffusion": {{"m0": 3.31, "m1": 0.150}},
         "isotopes": {{"Fe2_total_54": "Fe"}},
         "bc_top": {{"Dirichlet": 1.0, "d56Fe": 0.0}},
         "prefill": False,
     }},
-    "CO2": {{"phase": "liquid", "include": False, "formula": "CO2"}},
+    "Sorbent_inert": {{"phase": "solid", "include": False, "formula": "FeOOH"}},
 }}
 
 speciation = {{
@@ -181,7 +181,7 @@ def test_dynamic_sorbent_mixed_transport_and_chromatographic_isotopes(tmp_path: 
 reactions = [
     {
         "reaction_name": "sorbent_decay",
-        "reaction": "Sorbent -> CO2",
+        "reaction": "Sorbent -> Sorbent_inert",
         "k_value_name": "k_decay",
     },
 ]
@@ -412,13 +412,13 @@ species = {{
         "phase": "mixed",
         "basis": "porewater",
         "include": True,
-        "formula": "Fe",
+        "formula": "Fe^2+",
         "diffusion": {{"m0": 3.31, "m1": 0.150}},
         "isotopes": {{"Fe2_total_54": "Fe"}},
         "bc_top": {{"Dirichlet": 1.0, "d56Fe": 0.0}},
         "prefill": False,
     }},
-    "CO2": {{"phase": "liquid", "include": False, "formula": "CO2"}},
+    "POC_inert": {{"phase": "solid", "include": False, "formula": "CH2O"}},
 }}
 
 speciation = {{
@@ -453,7 +453,7 @@ speciation = {{
 reactions = [
     {
         "reaction_name": "poc_decay",
-        "reaction": "POC -> CO2",
+        "reaction": "POC -> POC_inert",
         "k_value_name": "k_poc",
     },
 ]

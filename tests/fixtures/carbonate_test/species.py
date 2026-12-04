@@ -24,7 +24,7 @@ species = {
     "SO4": {
         "phase": "liquid",
         "include": True,
-        "formula": "SO4",
+        "formula": "SO4^2-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.88, "m1": 0.232},
         "isotopes": {"SO4_S32": "S"},
@@ -51,22 +51,12 @@ species = {
     },
 
     # -------------------------------------------------------------------------
-    # Diagnostic Speciation Solutes
-    # -------------------------------------------------------------------------
-    "Hplus": {
-        "phase": "liquid",
-        "include": False,
-        "formula": "H",
-        "bc_top": {"Dirichlet": None},  # ph is derived from TA and DIC and set to be in Equilibrium with CaCO3
-    },
-
-    # -------------------------------------------------------------------------
     # Mixed / Lumped Species (Porewater + Sorbed Solid)
     # -------------------------------------------------------------------------
     "Fe2_total": {
         "phase": "mixed",
         "include": True,
-        "formula": "Fe2",
+        "formula": "Fe^2+",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 27.7, "m1": 1.0},
         "bc_top": {"Dirichlet": 0.0},
@@ -78,7 +68,7 @@ species = {
     "POC_fast": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "365 umol/(cm^2 * yr)"},
         "prefill": False,
@@ -86,7 +76,7 @@ species = {
     "POC_slow": {
         "phase": "solid",
         "include": True,
-        "formula": "CH2O6",
+        "formula": "CH2O",
         "diffusion": None,
         "bc_top": {"Robin": "183 umol/(cm^2 * yr)"},
         "prefill": False,
@@ -125,10 +115,6 @@ species = {
         "bc_top": {"Robin": 0.0, "d34S": 8.0},
     },
 
-    # External / Reaction Balance Species (Excluded from transport)
-    "CO2": {"phase": "liquid", "include": False, "formula": "CO2"},
-    "H2O": {"phase": "liquid", "include": False, "formula": "H2O"},
-
     # -------------------------------------------------------------------------
     # Carbonate System Species
     # -------------------------------------------------------------------------
@@ -144,7 +130,7 @@ species = {
     "TA": {
         "phase": "liquid",
         "include": True,
-        "formula": "HCO3",
+        "formula": "HCO3-",
         "diff_coeff_function": "diff_coeff",
         "diffusion": "DIC",
         "bc_top": {"Dirichlet": 2.4},
@@ -153,7 +139,7 @@ species = {
     "Ca2": {
         "phase": "liquid",
         "include": True,
-        "formula": "Ca",
+        "formula": "Ca^2+",
         "diff_coeff_function": "diff_coeff",
         "diffusion": {"m0": 4.19, "m1": 0.231},
         "bc_top": {"Dirichlet": 10.3},
@@ -186,12 +172,14 @@ speciation = {
         "species": {
             "HS": {
                 "phase": "liquid",
+                "formula": "HS-",
                 "fraction": "Ka1 / (Hplus + Ka1)",
                 "include_in_TA": 1.0,
                 "isotopes": {"HS_S32": "S"},
             },
             "H2S": {
                 "phase": "liquid",
+                "formula": "H2S",
                 "fraction": "Hplus / (Hplus + Ka1)",
                 "isotopes": {"H2S_S32": "S"},
             },

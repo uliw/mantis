@@ -53,7 +53,7 @@ def test_validation_valid_reaction():
     )
     rxn = {
         "reaction_name": "sulfate_reduction_fast",
-        "reaction": "2 POC_fast + SO4 -> H2S_tot",
+        "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
         "k_value_name": "POC_fast",
         "limiters": {"SO4": ["O2_inhibit", "SO4_implicit", "Fe3_diss_red_inhib"]},
         "isotope_species": {"SO4": "SO4_S32", "H2S_tot": "H2S_tot_S32"},
@@ -87,7 +87,7 @@ def test_validation_catches_unknown_constant():
     )
     rxn = {
         "reaction_name": "bad_k_rxn",
-        "reaction": "POC_fast + O2 -> CO2",
+        "reaction": "POC_fast + O2 -> CO2 + H2O",
         "k_value_name": "k_magic_constant",
     }
     errors = validator.validate_reaction(rxn)
@@ -103,7 +103,7 @@ def test_validation_catches_unknown_limiter():
     )
     rxn = {
         "reaction_name": "bad_limiter_rxn",
-        "reaction": "POC_fast + O2 -> CO2",
+        "reaction": "POC_fast + O2 -> CO2 + H2O",
         "k_value_name": "POC_fast",
         "limiters": {"O2": "nonexistent_limiter"},
     }
@@ -119,9 +119,9 @@ def test_validation_dynamic_variables():
         limiters_path=LIMITERS_FILE,
     )
     rxn = {
-        "reaction_name": "pyrite_formation_fes_H2S_tot",
-        "reaction": "1 FeS + 1 HS_custom -> 1 Fe3",
-        "k_value_name": "FeS_H2S_tot",
+        "reaction_name": "hs_oxidation_custom",
+        "reaction": "HS_custom + 2 O2 -> SO4^2- + H+",
+        "k_value_name": "H2S_tot_O2",
         "dynamic_variables": {"HS_custom": "c.H2S_tot * mp.hs_frac"},
     }
     errors = validator.validate_reaction(rxn)
@@ -173,13 +173,13 @@ def test_selective_reaction_inclusion(tmp_path):
     reactions = [
         {
             "reaction_name": "aerobic_respiration_fast",
-            "reaction": "POC_fast + O2 -> CO2",
+            "reaction": "POC_fast + O2 -> CO2 + H2O",
             "k_value_name": "POC_fast",
             "limiters": {"O2": "O2_implicit"},
         },
         {
             "reaction_name": "hs_oxidation_velde",
-            "reaction": "HS + 2 O2 -> SO4",
+            "reaction": "HS + 2 O2 -> SO4^2- + H+",
             "k_value_name": "H2S_tot_O2",
             "dynamic_variables": {"HS": "c.H2S_tot * mp.hs_frac"},
             "limiters": {"O2": "O2_inhibit"},
@@ -223,7 +223,7 @@ def test_resolve_and_prepare_equations_timestamp_check(tmp_path, monkeypatch):
         'reactions = [\n'
         '    {\n'
         '        "reaction_name": "aerobic_respiration_fast",\n'
-        '        "reaction": "POC_fast + O2 -> CO2",\n'
+        '        "reaction": "POC_fast + O2 -> CO2 + H2O",\n'
         '        "k_value_name": "POC_fast",\n'
         '        "limiters": {"O2": "O2_implicit"},\n'
         '    },\n'
@@ -262,22 +262,27 @@ def test_resolve_and_prepare_equations_timestamp_check(tmp_path, monkeypatch):
     assert eq_file.stat().st_mtime > first_mtime
 
 
-def test_fes2_precipitation_H2S_tot_generation():
+def test_fes2_precipitation_H2S_tot_generation(tmp_path: Path):
     """Verify FeS2_precipitation_H2S_tot is generated in DEFAULT_DIAGENETIC_REACTIONS and Jacobian."""
     from mantis.generate_equation_system import EquationSystemGenerator
 
+    sp_txt = SPECIES_FILE.read_text(encoding="utf-8")
+    sp_txt += '\nspecies["FeS2"] = {"phase": "solid", "include": True, "formula": "FeS2", "diffusion": None, "isotopes": {"FeS2_S32": "S"}, "bc_top": {"Robin": 0.0, "d34S": 0.0}}\n'
+    sp_file = tmp_path / "species_fes2.py"
+    sp_file.write_text(sp_txt, encoding="utf-8")
+
     validator = ReactionSystemValidator(
-        species_path=SPECIES_FILE,
+        species_path=sp_file,
         constants_path=CONSTANTS_FILE,
         limiters_path=LIMITERS_FILE,
     )
     reactions = [
         {
             "reaction_name": "FeS2_precipitation_H2S_tot",
-            "reaction": "1 FeS + 1 HS -> 1 FeS2",
+            "reaction": "1 FeS + 1 HS- + 1 H+ -> 1 FeS2 + 1 H2",
             "k_value_name": "FeS_H2S_tot",
             "dynamic_variables": {"HS": "c.H2S_tot * mp.hs_frac"},
-            "isotope_species": {"H2S_tot": "H2S_tot_S32", "FeS": "FeS_S32", "HS": "HS_S32"},
+            "isotope_species": {"H2S_tot": "H2S_tot_S32", "FeS": "FeS_S32", "HS": "HS_S32", "FeS2": "FeS2_S32"},
         },
     ]
 
@@ -320,35 +325,41 @@ def test_invalid_reaction_syntax_raises_value_error():
         generator.generate_code()
 
 
-def test_arbitrary_species_and_reactions_generated():
+def test_arbitrary_species_and_reactions_generated(tmp_path: Path):
     """Verify that arbitrary novel species and reactions are classified and generated without error."""
     from mantis.generate_equation_system import EquationSystemGenerator
 
+    sp_txt = SPECIES_FILE.read_text(encoding="utf-8")
+    sp_txt += '\nspecies["TOC"] = {"phase": "solid", "include": True, "formula": "CH2O", "diffusion": None, "bc_top": {"Robin": 0.0}}\n'
+    sp_txt += 'species["NO3"] = {"phase": "liquid", "include": True, "formula": "NO3-", "diff_coeff_function": "diff_coeff", "diffusion": {"m0": 9.5, "m1": 0.3}, "bc_top": {"Dirichlet": 0.0}}\n'
+    sp_file = tmp_path / "species_custom.py"
+    sp_file.write_text(sp_txt, encoding="utf-8")
+
     validator = ReactionSystemValidator(
-        species_path=SPECIES_FILE,
+        species_path=sp_file,
         constants_path=CONSTANTS_FILE,
         limiters_path=LIMITERS_FILE,
     )
     reactions = [
         {
-            "reaction_name": "custom_poc_fe2_reaction",
-            "reaction": "POC_fast + Fe2_total -> CO2",
+            "reaction_name": "custom_poc_fe3_reaction",
+            "reaction": "POC_fast + 4 Fe3 + 8 H+ -> 4 Fe2_total + CO2 + 7 H2O",
             "k_value_name": "POC_fast",
         },
         {
             "reaction_name": "denitrification_custom",
-            "reaction": "2 TOC + NO3 -> N2 + CO2",
+            "reaction": "5 TOC + 4 NO3- + 4 H+ -> 5 CO2 + 2 N2 + 7 H2O",
             "k_value_name": "POC_fast",
         },
     ]
 
     generator = EquationSystemGenerator(reactions=reactions, validator=validator)
     code = generator.generate_code()
-    assert "def rxn_custom_poc_fe2_reaction" in code
+    assert "def rxn_custom_poc_fe3_reaction" in code
     assert "def rxn_denitrification_custom" in code
-    assert "rxn_custom_poc_fe2_reaction" in code
+    assert "rxn_custom_poc_fe3_reaction" in code
     assert "rxn_denitrification_custom" in code
-    assert "Reaction: custom_poc_fe2_reaction" in code
+    assert "Reaction: custom_poc_fe3_reaction" in code
     assert "Reaction: denitrification_custom" in code
 
 
@@ -364,7 +375,7 @@ def test_arbitrary_reaction_name_classified_and_generated():
     reactions = [
         {
             "reaction_name": "my_arbitrary_fe3_reduction_name",
-            "reaction": "POC_fast + 4 Fe3 -> 4 Fe2_total",
+            "reaction": "POC_fast + 4 Fe3 + 8 H+ -> 4 Fe2_total + CO2 + 7 H2O",
             "k_value_name": "POC_fast",
         },
     ]
@@ -411,7 +422,7 @@ limiters = {
 reactions = [
     {
         "reaction_name": "sulfate_reduction_fast",
-        "reaction": "2 POC_fast + SO4 -> H2S_tot",
+        "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
         "k_value_name": "POC_fast",
         "limiters": ["SO4"],
         "isotope_fractionation": {
@@ -431,7 +442,7 @@ reactions = [
     reactions = [
         {
             "reaction_name": "sulfate_reduction_fast",
-            "reaction": "2 POC_fast + SO4 -> H2S_tot",
+            "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
             "k_value_name": "POC_fast",
             "limiters": ["SO4"],
             "isotope_fractionation": {
@@ -445,7 +456,7 @@ reactions = [
     bad_reactions = [
         {
             "reaction_name": "sulfate_reduction_fast",
-            "reaction": "2 POC_fast + SO4 -> H2S_tot",
+            "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
             "k_value_name": "POC_fast",
             "limiters": ["SO4"],
             "isotope_fractionation": {
@@ -482,7 +493,7 @@ limiters = {
 reactions = [
     {
         "reaction_name": "sulfate_reduction_list",
-        "reaction": "2 POC_fast + SO4 -> H2S_tot",
+        "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
         "k_value_name": "POC_fast",
         "limiters": ["SO4"],
         "isotope_fractionation": {
@@ -491,7 +502,7 @@ reactions = [
     },
     {
         "reaction_name": "sulfate_reduction_str",
-        "reaction": "2 POC_slow + SO4 -> H2S_tot",
+        "reaction": "2 POC_slow + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
         "k_value_name": "POC_slow",
         "limiters": ["SO4"],
         "isotope_fractionation": {
@@ -511,7 +522,7 @@ reactions = [
     reactions = [
         {
             "reaction_name": "sulfate_reduction_list",
-            "reaction": "2 POC_fast + SO4 -> H2S_tot",
+            "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
             "k_value_name": "POC_fast",
             "limiters": ["SO4"],
             "isotope_fractionation": {
@@ -520,7 +531,7 @@ reactions = [
         },
         {
             "reaction_name": "sulfate_reduction_str",
-            "reaction": "2 POC_slow + SO4 -> H2S_tot",
+            "reaction": "2 POC_slow + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
             "k_value_name": "POC_slow",
             "limiters": ["SO4"],
             "isotope_fractionation": {
@@ -542,15 +553,20 @@ def test_zero_order_reaction_rate_independent_of_reactant(tmp_path):
     from mantis.diff_lib import data_container
 
     luff_dir = BASE_DIR / "src" / "mantis" / "examples" / "Luff_and_Wallmann_2003"
+    rxn_file = tmp_path / "reactions_calcite.py"
+    rxn_file.write_text(
+        'limiters = {"calcite_precip_limiter": "np.maximum((c.Ca2 * c.CO3) / np.maximum(mp.Ksp_calcite, 1e-30) - 1.0, 0.0)"}\nreactions = []\n',
+        encoding="utf-8",
+    )
     validator = ReactionSystemValidator(
         species_path=luff_dir / "species.py",
         constants_path=luff_dir / "kinetic_constants.py",
-        reactions_path=luff_dir / "reactions.py",
+        reactions_path=rxn_file,
     )
     reactions = [
         {
             "reaction_name": "calcite_precipitation",
-            "reaction": "Ca2 + DIC + 2 TA -> Calcite",
+            "reaction": "Ca^2+ + CO3^2- -> Calcite",
             "k_value_name": "k_calcite_precip",
             "limiters": ["calcite_precip_limiter"],
             "reaction_order": 0,

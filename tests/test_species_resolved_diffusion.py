@@ -65,15 +65,20 @@ def _solve_explicit_subspecies_reference(
     u_init: np.ndarray | None = None,
     dt: float | None = None,
     n_steps: int = 1,
+    kw: float | np.ndarray = 0.0,
+    rho_sw: float = 1025.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Solve 1D Patankar FVM explicitly from individual sub-species diffusive+advective fluxes."""
     N = len(z)
     k1_arr = np.asarray(k1, dtype=np.float64)
     k2_arr = np.asarray(k2, dtype=np.float64)
+    kw_arr = np.asarray(kw, dtype=np.float64)
     k1_top = float(k1_arr.flat[0])
     k2_top = float(k2_arr.flat[0])
+    kw_top = float(kw_arr.flat[0])
     k1_bot = float(k1_arr.flat[-1])
     k2_bot = float(k2_arr.flat[-1])
+    kw_bot = float(kw_arr.flat[-1])
 
     # Boudreau (1997) Tables 4.5 & 4.6 (viscosity + tortuosity corrected)
     d_sub = {
@@ -84,6 +89,8 @@ def _solve_explicit_subspecies_reference(
         "HS": float(diff_coeff(temp_c, 10.4, 0.273, phi, salinity, pressure_bar)),
         "BOH3": float(diff_coeff(temp_c, 5.60, 0.228, phi, salinity, pressure_bar)),
         "BOH4": float(diff_coeff(temp_c, 5.04, 0.205, phi, salinity, pressure_bar)),
+        "Hplus": float(diff_coeff(temp_c, 54.4, 1.555, phi, salinity, pressure_bar)),
+        "OH": float(diff_coeff(temp_c, 25.9, 1.094, phi, salinity, pressure_bar)),
     }
 
     def _speciate(
@@ -93,6 +100,7 @@ def _solve_explicit_subspecies_reference(
         tboh4: np.ndarray,
         k1_loc: float | np.ndarray,
         k2_loc: float | np.ndarray,
+        kw_loc: float | np.ndarray,
     ) -> dict[str, np.ndarray]:
         h = np.full_like(dic, 1e-8, dtype=np.float64)
         for _ in range(30):
@@ -105,8 +113,10 @@ def _solve_explicit_subspecies_reference(
             dhs = -(h2s_tot * ka_h2s * h) / ((h + ka_h2s) ** 2)
             boh4 = tboh4 * k_b / (h + k_b)
             dboh4 = -(tboh4 * k_b * h) / ((h + k_b) ** 2)
-            f = ta_c + hs + boh4 - ta
-            df = dta_c + dhs + dboh4
+            ta_w = rho_sw * (kw_loc / h - h) if np.any(kw_loc > 0.0) else 0.0
+            dta_w = -rho_sw * (kw_loc / h + h) if np.any(kw_loc > 0.0) else 0.0
+            f = ta_c + hs + boh4 + ta_w - ta
+            df = dta_c + dhs + dboh4 + dta_w
             step = -f / np.minimum(df, -1e-18)
             h = np.clip(h * np.exp(np.clip(step, -2.5, 2.5)), 1e-13, 1e-3)
             if np.max(np.abs(step)) < 1e-13:
@@ -120,6 +130,8 @@ def _solve_explicit_subspecies_reference(
             "HS": h2s_tot * ka_h2s / (h + ka_h2s),
             "BOH3": tboh4 * h / (h + k_b),
             "BOH4": tboh4 * k_b / (h + k_b),
+            "Hplus": 1000.0 * h,
+            "OH": (rho_sw * kw_loc / h) if np.any(kw_loc > 0.0) else np.zeros_like(h),
             "H": h,
         }
 
@@ -130,6 +142,7 @@ def _solve_explicit_subspecies_reference(
         np.array([top_bc["TBOH4"]]),
         k1_top,
         k2_top,
+        kw_top,
     )
     bot_sub = _speciate(
         np.array([bot_bc["DIC"]]),
@@ -138,6 +151,7 @@ def _solve_explicit_subspecies_reference(
         np.array([bot_bc["TBOH4"]]),
         k1_bot,
         k2_bot,
+        kw_bot,
     )
 
     phi_arr = np.full(N, phi, dtype=np.float64)
@@ -166,7 +180,7 @@ def _solve_explicit_subspecies_reference(
 
     comp_terms = {
         0: [("CO2", 1.0), ("HCO3", 1.0), ("CO3", 1.0)],
-        1: [("HCO3", 1.0), ("CO3", 2.0), ("HS", 1.0), ("BOH4", 1.0)],
+        1: [("HCO3", 1.0), ("CO3", 2.0), ("HS", 1.0), ("BOH4", 1.0), ("OH", 1.0), ("Hplus", -1.0)],
         2: [("H2S", 1.0), ("HS", 1.0)],
         3: [("BOH3", 1.0), ("BOH4", 1.0)],
     }
@@ -183,7 +197,7 @@ def _solve_explicit_subspecies_reference(
 
         def _residual(u_flat: np.ndarray) -> np.ndarray:
             U = u_flat.reshape((N, 4))
-            sub = _speciate(U[:, 0], U[:, 1], U[:, 2], U[:, 3], k1_arr, k2_arr)
+            sub = _speciate(U[:, 0], U[:, 1], U[:, 2], U[:, 3], k1_arr, k2_arr, kw_arr)
             R = np.zeros((N, 4), dtype=np.float64)
             if dt is not None:
                 R += (eff_phi_dx[:, None] / dt) * (U - u_old)
@@ -196,7 +210,7 @@ def _solve_explicit_subspecies_reference(
         assert sol.success, f"Explicit sub-species reference solver failed: {sol.message}"
         u_curr = sol.x.reshape((N, 4))
 
-    sub_final = _speciate(u_curr[:, 0], u_curr[:, 1], u_curr[:, 2], u_curr[:, 3], k1_arr, k2_arr)
+    sub_final = _speciate(u_curr[:, 0], u_curr[:, 1], u_curr[:, 2], u_curr[:, 3], k1_arr, k2_arr, kw_arr)
     ph_final = -np.log10(sub_final["H"])
     return u_curr, ph_final
 
@@ -542,6 +556,8 @@ speciation = {
         bot_bc=bot_bc,
         dt=None,
         n_steps=1,
+        kw=np.asarray(res_sr.mp.Kw_carb, dtype=np.float64),
+        rho_sw=float(np.asarray(res_sr.mp.rho_sw_carb).flat[0]),
     )
 
     u_sr_ss = np.column_stack([
@@ -579,6 +595,8 @@ speciation = {
         u_init=u_init,
         dt=dt_sec,
         n_steps=2,
+        kw=np.asarray(res_tr.mp.Kw_carb, dtype=np.float64),
+        rho_sw=float(np.asarray(res_tr.mp.rho_sw_carb).flat[0]),
     )
     u_sr_tr = np.column_stack([
         res_tr.c.DIC.value,

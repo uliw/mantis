@@ -49,33 +49,33 @@ reactions = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "aerobic_respiration_fast",
-        "reaction": "POC_fast + O2 -> DIC",
+        "reaction": "POC_fast + O2 -> CO2 + H2O",
         "k_value_name": "POC_fast",
         "limiters": ["O2"],
     },
     {
         "reaction_name": "aerobic_respiration_slow",
-        "reaction": "POC_slow + O2 -> DIC",
+        "reaction": "POC_slow + O2 -> CO2 + H2O",
         "k_value_name": "POC_slow",
         "limiters": ["O2"],
     },
     {
         "reaction_name": "dissimilatory_iron_reduction_fast",
-        "reaction": "POC_fast + 4 Fe3 -> 4 Fe2_total + DIC + 8 TA",
+        "reaction": "POC_fast + 4 Fe3 + 7 H+ -> 4 Fe2_total + HCO3- + 6 H2O",
         "k_value_name": "POC_fast",
         "limiters": ["Fe3_diss_red"],
         "inhibitors": ["O2"],
     },
     {
         "reaction_name": "dissimilatory_iron_reduction_slow",
-        "reaction": "POC_slow + 4 Fe3 -> 4 Fe2_total + DIC + 8 TA",
+        "reaction": "POC_slow + 4 Fe3 + 7 H+ -> 4 Fe2_total + HCO3- + 6 H2O",
         "k_value_name": "POC_slow",
         "limiters": ["Fe3_diss_red"],
         "inhibitors": ["O2"],
     },
     {
         "reaction_name": "sulfate_reduction_fast",
-        "reaction": "2 POC_fast + SO4 -> H2S_tot + 2 DIC + 2 TA",
+        "reaction": "2 POC_fast + SO4^2- -> 2 HCO3- + HS- + H+",
         "k_value_name": "POC_fast",
         "limiters": ["SO4"],
         "inhibitors": ["O2", "Fe3_diss_red"],
@@ -86,7 +86,7 @@ reactions = [
     },
     {
         "reaction_name": "sulfate_reduction_slow",
-        "reaction": "2 POC_slow + SO4 -> H2S_tot + 2 DIC + 2 TA",
+        "reaction": "2 POC_slow + SO4^2- -> 2 HCO3- + HS- + H+",
         "k_value_name": "POC_slow",
         "limiters": ["SO4"],
         "inhibitors": ["O2", "Fe3_diss_red"],
@@ -101,7 +101,7 @@ reactions = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "hs_oxidation",
-        "reaction": "1 HS + 2 O2 + 1 TA -> 1 SO4",
+        "reaction": "HS- + 2 O2 -> SO4^2- + H+",
         "k_value_name": "H2S_tot_O2",
         "limiters": ["O2_H2S_tot"],
         "isotope_species": {"SO4": "SO4_S32", "H2S_tot": "H2S_tot_S32", "HS": "HS_S32"},
@@ -111,7 +111,7 @@ reactions = [
     },
     {
         "reaction_name": "sulfide_mediated_iron_reduction_velde",
-        "reaction": "HS + 8 Fe3 -> SO4 + 8 Fe2_total + 15 TA",
+        "reaction": "HS- + 8 Fe3 + 15 H+ -> SO4^2- + 8 Fe2_total + 12 H2O",
         "k_value_name": "Fe3_hs",
         "limiters": ["Fe3"],
         "inhibitors": ["O2"],
@@ -119,12 +119,12 @@ reactions = [
     },
     {
         "reaction_name": "Fe2_oxidation",
-        "reaction": "4 Fe2_total + O2 + 8 TA -> 4 Fe3",
+        "reaction": "4 Fe2_total + O2 + 6 H2O -> 4 Fe3 + 8 H+",
         "k_value_name": "Fe2_O2",
     },
     {
         "reaction_name": "FeS_oxidation",
-        "reaction": "4 FeS + 9 O2 + 8 TA -> 4 Fe3 + 4 SO4",
+        "reaction": "4 FeS + 9 O2 + 6 H2O -> 4 Fe3 + 4 SO4^2- + 8 H+",
         "k_value_name": "FeS_O2",
         "isotope_species": {"FeS": "FeS_S32", "SO4": "SO4_S32"},
     },
@@ -134,7 +134,7 @@ reactions = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "FeS_precipitation_dissolution",
-        "reaction": "Fe2_liq + HS -> FeS",
+        "reaction": "Fe2_liq + HS- <-> FeS + H+",
         "k_value_name": {
             "precipitation": "FeS_isp",
             "dissolution": "FeS_isd",
@@ -148,13 +148,13 @@ reactions = [
     # -------------------------------------------------------------------------
     {
         "reaction_name": "calcite_dissolution",
-        "reaction": "CaCO3 -> Ca2 + DIC + 2 TA",
+        "reaction": "CaCO3 -> Ca^2+ + CO3^2-",
         "k_value_name": "k_calcite_diss",
         "limiters": ["calcite_diss_limiter"],
     },
     {
         "reaction_name": "calcite_precipitation",
-        "reaction": "Ca2 + DIC + 2 TA -> CaCO3",
+        "reaction": "Ca^2+ + CO3^2- -> CaCO3",
         "k_value_name": "k_calcite_precip",
         "limiters": ["calcite_precip_limiter"],
     },
