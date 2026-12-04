@@ -1081,8 +1081,10 @@ class DiageneticModel:
         """Detects whether the chemical model (species, speciation, reactions, or kinetic constants) requires pH."""
         ph_re = re.compile(r"\b(pH|Hplus|H\+)\b")
 
-        # 1. Species definitions
+        # 1. Species definitions (skip auto-synthesized placeholder entries from carbonate_system)
         for sp_name, meta in species_defs.items():
+            if isinstance(meta, dict) and meta.get("_auto_synthesized", False):
+                continue
             if sp_name in ("Hplus", "H+", "pH"):
                 return True, f"species '{sp_name}' is defined"
             if isinstance(meta, dict):
@@ -1137,7 +1139,7 @@ class DiageneticModel:
             except Exception:
                 pass
 
-        # 4. Reactions file
+        # 4. Reactions file (ignore H+ used purely for stoichiometric balance in general_kinetic 'reaction' strings)
         if hasattr(self, "reactions_file") and self.reactions_file and self.reactions_file.exists():
             try:
                 with open(self.reactions_file) as f:
@@ -1145,7 +1147,46 @@ class DiageneticModel:
                 for node in rxn_tree.body:
                     if isinstance(node, ast.Assign):
                         for target in node.targets:
-                            if isinstance(target, ast.Name) and target.id in ("reactions", "limiters"):
+                            if not isinstance(target, ast.Name):
+                                continue
+                            if target.id == "limiters":
+                                for sub in ast.walk(node.value):
+                                    if isinstance(sub, ast.Name) and sub.id in ("pH", "Hplus"):
+                                        return True, f"limiters reference '{sub.id}'"
+                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                                        if ph_re.search(sub.value):
+                                            return True, f"limiters reference '{sub.value}'"
+                            elif target.id == "reactions" and isinstance(node.value, (ast.List, ast.Tuple)):
+                                for elt in node.value.elts:
+                                    if not isinstance(elt, ast.Dict):
+                                        continue
+                                    kv: dict[str, ast.expr] = {}
+                                    for k_node, v_node in zip(elt.keys, elt.values):
+                                        if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
+                                            kv[k_node.value] = v_node
+                                    rxn_str_val = ""
+                                    if "reaction" in kv and isinstance(kv["reaction"], ast.Constant) and isinstance(kv["reaction"].value, str):
+                                        rxn_str_val = kv["reaction"].value
+                                    rxn_type_val = ""
+                                    if "type" in kv and isinstance(kv["type"], ast.Constant) and isinstance(kv["type"].value, str):
+                                        rxn_type_val = kv["type"].value
+                                    is_rev_sat = (
+                                        "<->" in rxn_str_val
+                                        or "<=>" in rxn_str_val
+                                        or rxn_type_val == "reversible_saturation"
+                                        or ("k_value_name" in kv and isinstance(kv["k_value_name"], ast.Dict))
+                                    )
+                                    for k_str, v_node in kv.items():
+                                        # Only check 'reaction' string for H+ in reversible saturation (omega denominator)
+                                        if k_str == "reaction" and not is_rev_sat:
+                                            continue
+                                        for sub in ast.walk(v_node):
+                                            if isinstance(sub, ast.Name) and sub.id in ("pH", "Hplus"):
+                                                return True, f"reactions file references '{sub.id}'"
+                                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                                                if ph_re.search(sub.value):
+                                                    return True, f"reactions file references '{sub.value}'"
+                            elif target.id == "reactions":
                                 for sub in ast.walk(node.value):
                                     if isinstance(sub, ast.Name) and sub.id in ("pH", "Hplus"):
                                         return True, f"reactions file references '{sub.id}'"
@@ -1228,12 +1269,20 @@ class DiageneticModel:
         is_carbonate = getattr(self.mp, "is_carbonate", False) or "carbonate_equilibrium_chemistry" in self.p_dict
         has_ta_dic = "TA" in transport_species and "DIC" in transport_species
         if is_carbonate and has_ta_dic:
+            carb_builtins = {"CO2", "H2CO3", "HCO3", "CO3", "Hplus", "OH", "pH"}
             has_non_carb_ta = False
             non_carb_species = []
             for sp_k, sp_v in species_defs.items():
-                if isinstance(sp_v, dict) and sp_v.get("include_in_TA") is not None:
-                    has_non_carb_ta = True
-                    non_carb_species.append(sp_k)
+                if not isinstance(sp_v, dict) or sp_k in carb_builtins or "isotope_of" in sp_v:
+                    continue
+                inc_v = sp_v.get("include_in_TA", sp_v.get("include_in_ta"))
+                if inc_v is not None:
+                    try:
+                        if float(inc_v) != 0.0:
+                            has_non_carb_ta = True
+                            non_carb_species.append(sp_k)
+                    except (TypeError, ValueError):
+                        pass
 
             # Check if reactions contain mineral saturation
             has_saturation = False
@@ -1241,7 +1290,19 @@ class DiageneticModel:
             for r in getattr(self, "_raw_reactions", []):
                 rtype = r.get("type", "")
                 rname = r.get("reaction_name", "")
-                if rtype == "reversible_saturation" or "saturation" in rname.lower() or "caco3" in rname.lower() or "fes" in rname.lower():
+                rname_low = rname.lower()
+                rstr = r.get("reaction", "")
+                rk = r.get("k_value_name")
+                if (
+                    rtype == "reversible_saturation"
+                    or "<->" in rstr
+                    or "<=>" in rstr
+                    or isinstance(rk, dict)
+                    or "saturation" in rname_low
+                    or "caco3" in rname_low
+                    or "fes_precip" in rname_low
+                    or "fes_diss" in rname_low
+                ):
                     has_saturation = True
                     sat_rxn_name = rname
                     break
@@ -1316,15 +1377,38 @@ class DiageneticModel:
         raw_species = self._load_species_definitions()
         raw_stds = getattr(self._species_mod, "isotope_standards", {})
         raw_speciation = getattr(self._species_mod, "speciation", None)
+        module_ph = getattr(self._species_mod, "pH", None)
 
         from mantis.species_parser import (
+            get_l_mass,
             parse_and_validate_species_dict,
             validate_and_normalize_speciation,
         )
         species_defs, self._parsed_bc_map, iso_stds = parse_and_validate_species_dict(
             raw_species, raw_stds, ureg=self.Q_
         )
-        speciation_defs = validate_and_normalize_speciation(raw_speciation, species_defs, ureg=self.Q_)
+        speciation_defs = validate_and_normalize_speciation(
+            raw_speciation,
+            species_defs,
+            ureg=self.Q_,
+            bc_map=self._parsed_bc_map,
+            carbonate_override=self.p_dict.get("carbonate_equilibrium_chemistry"),
+            module_ph=module_ph,
+            isotope_standards=iso_stds,
+        )
+        for sp_k, sp_meta in species_defs.items():
+            if (
+                isinstance(sp_meta, dict)
+                and sp_meta.get("include", True)
+                and "isotope_of" not in sp_meta
+                and sp_k not in self._parsed_bc_map
+            ):
+                print(
+                    f"\n[MANTIS ERROR] Species '{sp_k}' has include=True but is missing 'bc_top'.\n",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
         self.mp.species_defs = species_defs
         self.mp.speciation = speciation_defs
         self.mp.isotope_standards = iso_stds
@@ -1348,12 +1432,23 @@ class DiageneticModel:
                     self.mp.enable_iron_speciation = True
 
         # 2. Extract pH and check carbonate system boundary consistency
-        carb_cfg = self.p_dict.get("carbonate_equilibrium_chemistry")
-        if carb_cfg is None and isinstance(speciation_defs, dict):
-            for sys_name, sys_cfg in speciation_defs.items():
+        spec_carb_cfg = None
+        if isinstance(speciation_defs, dict):
+            for _sys_name, sys_cfg in speciation_defs.items():
                 if sys_cfg.get("type") in ("carbonate_system", "carbonate"):
-                    carb_cfg = dict(sys_cfg)
+                    spec_carb_cfg = dict(sys_cfg)
                     break
+
+        runtime_carb_cfg = self.p_dict.get("carbonate_equilibrium_chemistry")
+        carb_cfg: dict[str, Any] | None = None
+        if isinstance(runtime_carb_cfg, dict) and spec_carb_cfg is not None:
+            merged_carb = dict(spec_carb_cfg)
+            merged_carb.update(runtime_carb_cfg)
+            carb_cfg = merged_carb
+        elif isinstance(runtime_carb_cfg, dict):
+            carb_cfg = dict(runtime_carb_cfg)
+        elif spec_carb_cfg is not None:
+            carb_cfg = spec_carb_cfg
 
         is_carbonate = carb_cfg is not None
         self.mp.is_carbonate = is_carbonate
@@ -1392,15 +1487,111 @@ class DiageneticModel:
         ph_val = None
         if "pH" in self.p_dict and self.p_dict["pH"] is not None:
             ph_val = float(self.p_dict["pH"])
+        elif module_ph is not None:
+            ph_val = float(module_ph)
         elif "Hplus" in species_defs and "bc_top" in species_defs["Hplus"]:
             h_bc = species_defs["Hplus"]["bc_top"]
             if isinstance(h_bc, dict) and "Dirichlet" in h_bc and h_bc["Dirichlet"] is not None:
                 ph_val = float(h_bc["Dirichlet"])
 
+        def _apply_thermodynamic_presets(
+            t_val: float | np.ndarray,
+            sal_v: float,
+            p_val: float | np.ndarray,
+            ph_sc_v: str,
+        ) -> None:
+            import mantis.seawater_carbonate as swc_mod
+            from mantis.chemistry import ACID_BASE_PRESETS
+
+            if not speciation_defs:
+                return
+            for sys_cfg_p in speciation_defs.values():
+                p_key = sys_cfg_p.get("_thermodynamic_preset")
+                if not p_key or p_key not in ACID_BASE_PRESETS:
+                    continue
+                p_info = ACID_BASE_PRESETS[p_key]
+                calc_fn = getattr(swc_mod, p_info["calc_fn"])
+                k_raw = calc_fn(temp_c=t_val, salinity=sal_v, pressure_bar=p_val, ph_scale=ph_sc_v)
+                k_tuple = k_raw if isinstance(k_raw, tuple) else (k_raw,)
+                new_consts: dict[str, Any] = {}
+                for c_name, k_item in zip(p_info["const_names"], k_tuple):
+                    arr_k = np.asarray(k_item, dtype=np.float64)
+                    pk_arr = -np.log10(np.maximum(arr_k, 1e-30))
+                    new_consts[f"p{c_name}"] = float(pk_arr) if np.ndim(pk_arr) == 0 else pk_arr
+                sys_cfg_p["constants"] = new_consts
+                sub_sp_p = sys_cfg_p.get("species", {})
+                if isinstance(sub_sp_p, dict):
+                    for sp_k_p in sub_sp_p:
+                        if sp_k_p in species_defs and isinstance(species_defs[sp_k_p], dict):
+                            species_defs[sp_k_p]["constants"] = dict(new_consts)
+
+        def _make_non_carb_ta_fn(side: str = "top", bc_src: dict[str, Any] | None = None):
+            from mantis.diff_lib import _eval_subspecies_fraction
+
+            src_map = self._parsed_bc_map if bc_src is None else bc_src
+            bc_ov = self.mp.get("bc_overrides", {})
+            nc_items: list[tuple[dict[str, Any], float, float]] = []
+            skip_names = {"CO2", "H2CO3", "HCO3", "CO3", "DIC", "TA", "Hplus", "OH", "pH", "H2O"}
+            for sp_n, sp_m in species_defs.items():
+                if not isinstance(sp_m, dict) or "isotope_of" in sp_m or sp_n in skip_names:
+                    continue
+                inc_raw = sp_m.get("include_in_TA", sp_m.get("include_in_ta"))
+                if inc_raw is None:
+                    continue
+                factor = float(inc_raw)
+                if abs(factor) < 1e-12:
+                    continue
+                parent_raw = sp_m.get("alias_of") or sp_m.get("equilibrium_of") or sp_n
+                parent_name = str(parent_raw).split(".", 1)[0]
+                p_conc: float | None = None
+                if side == "top" and parent_name in bc_ov:
+                    ov = bc_ov[parent_name]
+                    if isinstance(ov, dict) and ov.get("top") is not None:
+                        p_conc = float(ov["top"])
+                    elif not isinstance(ov, dict) and ov is not None:
+                        p_conc = float(ov)
+                elif side == "bot" and parent_name in bc_ov:
+                    ov = bc_ov[parent_name]
+                    if isinstance(ov, dict) and ov.get("bot_type") == "Dirichlet" and ov.get("bot") is not None:
+                        p_conc = float(ov["bot"])
+                if p_conc is None and src_map and parent_name in src_map:
+                    b_e = src_map[parent_name]
+                    if side == "top" and b_e.get("type", "Dirichlet") in ("Dirichlet", "dissolved") and b_e.get("top") is not None:
+                        p_conc = float(b_e["top"])
+                    elif side == "bot" and b_e.get("bot_type") == "Dirichlet" and b_e.get("bot") is not None:
+                        p_conc = float(b_e["bot"])
+                if p_conc is not None and abs(p_conc) > 0.0:
+                    nc_items.append((sp_m, factor, p_conc))
+
+            if not nc_items:
+                return None
+
+            mp_tmp = data_container()
+            mp_tmp.update(self.mp)
+            mp_tmp._boundary_side = side
+
+            def _fn(h_val: float) -> float:
+                h_arr = np.array([max(float(h_val), 1e-14)], dtype=np.float64)
+                ph_arr = -np.log10(h_arr)
+                total = 0.0
+                for sp_m, factor, p_conc in nc_items:
+                    if sp_m.get("fraction") is not None:
+                        f_v = _eval_subspecies_fraction(mp_tmp, sp_m, h_arr, ph_arr)
+                        if f_v is None:
+                            continue
+                        frac = float(np.asarray(f_v).flat[0])
+                    else:
+                        frac = 1.0
+                    total += factor * p_conc * frac
+                return total
+
+            return _fn
+
         if is_carbonate and isinstance(carb_cfg, dict):
             from mantis.seawater_carbonate import (
                 adjust_for_calcite_equilibrium,
                 calc_carbonate_constants,
+                calc_total_boron,
                 solve_carbonate_speciation_from_dic_ph,
                 solve_carbonate_speciation_from_ta_dic,
                 solve_carbonate_speciation_from_ta_ph,
@@ -1408,7 +1599,10 @@ class DiageneticModel:
 
             # 1. Environmental parameters (P, S, T)
             salinity, pressure_bar = self._resolve_salinity_and_pressure(carb_cfg, is_carbonate)
-            adjust_omega = bool(carb_cfg.get("adjust_omega", self.p_dict.get("adjust_omega", True)))
+            adjust_omega = bool(carb_cfg.get("adjust_omega", self.p_dict.get("adjust_omega", False)))
+            self.mp.adjust_omega = adjust_omega
+            water_ionization = bool(carb_cfg.get("water_ionization", self.p_dict.get("water_ionization", True)))
+            self.mp.water_ionization = water_ionization
             ph_scale = str(carb_cfg.get("ph_scale", carb_cfg.get("pH_scale", self.p_dict.get("ph_scale", "free")))).lower().strip()
 
             temp_val = self.mp.temp
@@ -1430,56 +1624,76 @@ class DiageneticModel:
             self.mp.K1_carb = carb_constants.K1
             self.mp.K2_carb = carb_constants.K2
             self.mp.Ksp_calcite = carb_constants.Ksp_calcite
+            self.mp.Ksp_aragonite = carb_constants.Ksp_aragonite
+            self.mp.Kw_carb = carb_constants.Kw
+            self.mp.pKw_carb = carb_constants.pKw
+            self.mp.rho_sw_carb = carb_constants.rho_sw
 
-            # 2. Check Ca2: must be defined and > 0
-            ca2_top = None
+            # Pre-compute top-boundary thermodynamic presets and optional auto-boron for boundary solver
+            _apply_thermodynamic_presets(temp_c, salinity, pressure_bar, ph_scale)
+            if "TBOH4" in species_defs and species_defs["TBOH4"].get("_auto_boron"):
+                tb_top = float(calc_total_boron(salinity, rho_sw=carb_constants.rho_sw))
+                if "TBOH4" in self._parsed_bc_map and self._parsed_bc_map["TBOH4"].get("_auto_boron"):
+                    self._parsed_bc_map["TBOH4"]["top"] = tb_top
+
+            # 2. Check Ca2 (mandatory ONLY when adjust_omega=True)
+            ca2_top: Any = None
             if "Ca2" in carb_cfg and carb_cfg["Ca2"] is not None:
                 ca2_top = carb_cfg["Ca2"]
             elif "Ca2" in self.mp.get("bc_overrides", {}):
                 ca2_top = self.mp["bc_overrides"]["Ca2"]
             elif hasattr(self, "_parsed_bc_map") and "Ca2" in self._parsed_bc_map:
-                ca2_top = self._parsed_bc_map["Ca2"].get("top")
+                if self._parsed_bc_map["Ca2"].get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
+                    ca2_top = self._parsed_bc_map["Ca2"].get("top")
             elif "Ca2" in species_defs:
                 ca2_meta = species_defs["Ca2"].get("bc_top", species_defs["Ca2"].get("bc", {}))
-                if isinstance(ca2_meta, dict):
+                if isinstance(ca2_meta, dict) and ca2_meta.get("type", "Dirichlet") != "Neumann":
                     ca2_top = ca2_meta.get("Dirichlet", ca2_meta.get("top"))
-                else:
-                    ca2_top = ca2_meta
 
             if isinstance(ca2_top, dict):
                 ca2_top = ca2_top.get("top")
             if isinstance(ca2_top, str):
                 ca2_top = self.Q_(ca2_top).to("mol/m^3").magnitude
+            ca2_val_opt = float(ca2_top) if (ca2_top is not None and float(ca2_top) > 0.0) else None
 
-            if ca2_top is None or float(ca2_top) <= 0.0:
+            if adjust_omega and ca2_val_opt is None:
                 print(
-                    "\n[MANTIS ERROR] Carbonate equilibrium chemistry requires species 'Ca2' "
-                    "with a valid, positive concentration at the upper boundary to compute calcite saturation state Omega.\n"
-                    "Please define 'Ca2' in species.py or specify it in carbonate_equilibrium_chemistry.\n",
+                    "\n[MANTIS ERROR] adjust_omega=True requires species 'Ca2' with a valid, positive "
+                    "upper-boundary concentration to compute calcite saturation state Omega.\n"
+                    "Please define 'Ca2' in species.py or specify it in carbonate_equilibrium_chemistry, "
+                    "or set adjust_omega=False.\n",
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            ca2_top = float(ca2_top)
 
             # 3. Extract TA, DIC, pH
-            def _extract_bc_val(sp_name):
+            def _extract_bc_val(sp_name: str) -> Any:
                 if hasattr(self, "_parsed_bc_map") and sp_name in self._parsed_bc_map:
-                    v = self._parsed_bc_map[sp_name].get("top")
-                    if v is not None:
-                        return v
-                if sp_name in species_defs:
-                    meta = species_defs[sp_name].get("bc_top", species_defs[sp_name].get("bc", {}))
-                    if isinstance(meta, dict):
-                        v = meta.get("Dirichlet", meta.get("top"))
+                    entry = self._parsed_bc_map[sp_name]
+                    if entry.get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
+                        v = entry.get("top")
                         if v is not None:
                             return v
+                if sp_name in species_defs and not species_defs[sp_name].get("_auto_synthesized"):
+                    meta = species_defs[sp_name].get("bc_top", species_defs[sp_name].get("bc", {}))
+                    if isinstance(meta, dict):
+                        if "Dirichlet" in meta or "top" in meta:
+                            v = meta.get("Dirichlet", meta.get("top"))
+                            if v is not None:
+                                return v
                     elif meta is not None:
                         return meta
                 return None
 
+            prim_cfg = carb_cfg.get("primary")
+            dic_key = str(prim_cfg.get("dic", prim_cfg.get("DIC", "DIC"))) if isinstance(prim_cfg, dict) else "DIC"
+            ta_key = str(prim_cfg.get("ta", prim_cfg.get("TA", "TA"))) if isinstance(prim_cfg, dict) else "TA"
+            dic_bc_type = self._parsed_bc_map.get(dic_key, {}).get("type")
+            ta_bc_type = self._parsed_bc_map.get(ta_key, {}).get("type")
+
             ta_top = carb_cfg.get("TA")
             if ta_top is None:
-                ta_top = _extract_bc_val("TA")
+                ta_top = _extract_bc_val(ta_key)
             if isinstance(ta_top, dict):
                 ta_top = ta_top.get("top")
             if isinstance(ta_top, str):
@@ -1487,7 +1701,7 @@ class DiageneticModel:
 
             dic_top = carb_cfg.get("DIC")
             if dic_top is None:
-                dic_top = _extract_bc_val("DIC")
+                dic_top = _extract_bc_val(dic_key)
             if isinstance(dic_top, dict):
                 dic_top = dic_top.get("top")
             if isinstance(dic_top, str):
@@ -1498,114 +1712,128 @@ class DiageneticModel:
                 h_bc = _extract_bc_val("Hplus")
                 if h_bc is not None:
                     ph_top = float(h_bc)
+                elif module_ph is not None:
+                    ph_top = float(module_ph)
                 elif "pH" in self.p_dict and self.p_dict["pH"] is not None:
                     ph_top = float(self.p_dict["pH"])
             elif ph_top is not None:
                 ph_top = float(ph_top)
 
-            controls = carb_cfg.get("controls")
-            if isinstance(controls, (list, tuple)):
-                controls_upper = [str(c).upper() for c in controls]
-                has_ph = ("PH" in controls_upper or "HPLUS" in controls_upper) and ph_top is not None
-                has_dic = "DIC" in controls_upper and dic_top is not None
-                has_ta = "TA" in controls_upper and ta_top is not None
+            is_closed_neumann = (
+                dic_bc_type == "Neumann"
+                and ta_bc_type == "Neumann"
+                and carb_cfg.get("DIC") is None
+                and carb_cfg.get("TA") is None
+                and carb_cfg.get("pH") is None
+            )
+
+            if is_closed_neumann:
+                self.mp.pH = float(ph_top) if ph_top is not None else float(self.p_dict.get("pH") or 7.5)
             else:
-                has_ph = ph_top is not None
-                has_ta = ta_top is not None
-                has_dic = dic_top is not None
-                # If all three are defined from species.py and not all three were explicitly passed in carb_cfg,
-                # default to DIC and pH as master controls since TA is the dependent variable
-                if has_ph and has_ta and has_dic and not ("TA" in carb_cfg and "DIC" in carb_cfg and "pH" in carb_cfg):
-                    has_ta = False
-
-            if has_ph and has_ta and has_dic:
-                print(
-                    "\n[MANTIS ERROR] Overdefined carbonate system in carbonate_equilibrium_chemistry.\n"
-                    "You have specified boundary values for all three: pH, DIC, and TA.\n"
-                    "Because pH, DIC, and TA are thermodynamically linked in seawater, only two of the three\n"
-                    "can be independently specified as boundary controls.\n"
-                    "Please leave one of them unspecified (or None) in carbonate_equilibrium_chemistry.\n",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-
-            num_specified = sum([has_ph, has_ta, has_dic])
-            if num_specified < 2:
-                print(
-                    "\n[MANTIS ERROR] Underdefined carbonate system in carbonate_equilibrium_chemistry.\n"
-                    "At least two of (pH, DIC, TA) must be specified.\n",
-                    file=sys.stderr,
-                )
-                sys.exit(1)
-
-            if adjust_omega:
-                carb_spec, adjust_msg = adjust_for_calcite_equilibrium(
-                    ca2_top=ca2_top,
-                    dic=dic_top if has_dic else None,
-                    ta=ta_top if has_ta else None,
-                    ph=ph_top if has_ph else None,
-                    const=carb_constants,
-                )
-                self.mp.pH = carb_spec["pH"]
-                self.mp.carb_spec_top = carb_spec
-                print(
-                    f"\n[MANTIS CARBONATE] Carbonate equilibrium chemistry enabled:\n"
-                    f"         Temperature: {temp_c:.1f} °C, Salinity: {salinity:.1f} PSU, Pressure: {pressure_bar:.1f} bar\n"
-                    f"         pH scale: {carb_constants.ph_scale.capitalize()} (scale factor = {carb_constants.scale_factor:.4f})\n"
-                    f"         Thermodynamic constants (Lueker et al. 2000, Mucci 1983, Millero 1995, Dickson 1990):\n"
-                    f"           pK1 = {carb_constants.pK1:.3f}, pK2 = {carb_constants.pK2:.3f}, K'sp(calcite) = {carb_constants.Ksp_calcite:.4f} (mol/m^3)^2\n"
-                    f"         adjust_omega = True:\n"
-                    f"           {adjust_msg}\n"
-                )
-            else:
-                if has_ta and has_dic and ta_top is not None and dic_top is not None:
-                    has_non_carb_ta = any(
-                        isinstance(sp_v, dict)
-                        and "isotope_of" not in sp_v
-                        and sp_v.get("include_in_TA", sp_v.get("include_in_ta")) is not None
-                        for sp_v in species_defs.values()
-                    )
-                    if has_non_carb_ta:
-                        from mantis.diff_lib import evaluate_boundary_speciation
-
-                        b_spec = evaluate_boundary_speciation(
-                            self._parsed_bc_map,
-                            self.mp,
-                            side="top",
-                            fallback_state={"TA": float(ta_top), "DIC": float(dic_top)},
-                        )
-                        carb_spec = {
-                            "TA": float(ta_top),
-                            "DIC": float(dic_top),
-                            "pH": float(b_spec.get("pH", 7.5)),
-                            "Hplus": float(b_spec.get("Hplus", 1e-4)) / 1000.0,
-                            "CO3": float(b_spec.get("CO3", 0.0)),
-                            "HCO3": float(b_spec.get("HCO3", 0.0)),
-                            "CO2": float(b_spec.get("CO2", 0.0)),
-                        }
-                    else:
-                        carb_spec = solve_carbonate_speciation_from_ta_dic(float(ta_top), float(dic_top), carb_constants)
-                elif has_ph and has_dic and dic_top is not None and ph_top is not None:
-                    carb_spec = solve_carbonate_speciation_from_dic_ph(float(dic_top), float(ph_top), carb_constants)
-                elif ta_top is not None and ph_top is not None:  # has_ph and has_ta
-                    carb_spec = solve_carbonate_speciation_from_ta_ph(float(ta_top), float(ph_top), carb_constants)
+                controls = carb_cfg.get("controls")
+                if isinstance(controls, (list, tuple)):
+                    controls_upper = [str(c_tok).upper() for c_tok in controls]
+                    has_ph = ("PH" in controls_upper or "HPLUS" in controls_upper) and ph_top is not None
+                    has_dic = "DIC" in controls_upper and dic_top is not None
+                    has_ta = "TA" in controls_upper and ta_top is not None
                 else:
-                    raise ValueError("Insufficient carbonate boundary conditions specified.")
+                    has_ph = ph_top is not None
+                    has_ta = ta_top is not None
+                    has_dic = dic_top is not None
+                    # If all three are defined from species.py and not all three were explicitly passed in carb_cfg,
+                    # default to DIC and pH as master controls since TA is the dependent variable
+                    if has_ph and has_ta and has_dic and not ("TA" in carb_cfg and "DIC" in carb_cfg and "pH" in carb_cfg):
+                        has_ta = False
 
-                omega = (ca2_top * carb_spec["CO3"]) / carb_constants.Ksp_calcite
-                self.mp.pH = carb_spec["pH"]
-                self.mp.carb_spec_top = carb_spec
-                omega_state = "supersaturated" if omega > 1.05 else ("undersaturated" if omega < 0.95 else "near equilibrium")
-                print(
-                    f"\n[MANTIS CARBONATE] Carbonate equilibrium chemistry enabled:\n"
-                    f"         Temperature: {temp_c:.1f} °C, Salinity: {salinity:.1f} PSU, Pressure: {pressure_bar:.1f} bar\n"
-                    f"         pH scale: {carb_constants.ph_scale.capitalize()} (scale factor = {carb_constants.scale_factor:.4f})\n"
-                    f"         Thermodynamic constants (Lueker et al. 2000, Mucci 1983, Millero 1995, Dickson 1990):\n"
-                    f"           pK1 = {carb_constants.pK1:.3f}, pK2 = {carb_constants.pK2:.3f}, K'sp(calcite) = {carb_constants.Ksp_calcite:.4f} (mol/m^3)^2\n"
-                    f"         adjust_omega = False: Using boundary conditions as is.\n"
-                    f"           Overlying water calcite saturation state: Omega = {omega:.2f} ({omega_state}).\n"
-                    f"           Top boundary speciation: DIC = {carb_spec['DIC']:.2f}, TA = {carb_spec['TA']:.2f} mol/m^3, pH = {carb_spec['pH']:.2f}.\n"
-                )
+                if has_ph and has_ta and has_dic:
+                    print(
+                        "\n[MANTIS ERROR] Overdefined carbonate system in carbonate_equilibrium_chemistry.\n"
+                        "You have specified boundary values for all three: pH, DIC, and TA.\n"
+                        "Because pH, DIC, and TA are thermodynamically linked in seawater, only two of the three\n"
+                        "can be independently specified as boundary controls.\n"
+                        "Please leave one of them unspecified (or None) in carbonate_equilibrium_chemistry.\n",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+
+                num_specified = sum([has_ph, has_ta, has_dic])
+                if num_specified < 2:
+                    print(
+                        "\n[MANTIS ERROR] Underdefined carbonate system in carbonate_equilibrium_chemistry.\n"
+                        "At least two of (pH, DIC, TA) must be specified.\n",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
+
+                non_carb_fn_top = _make_non_carb_ta_fn(side="top")
+
+                if adjust_omega:
+                    assert ca2_val_opt is not None
+                    carb_spec, adjust_msg = adjust_for_calcite_equilibrium(
+                        ca2_top=ca2_val_opt,
+                        dic=float(dic_top) if (has_dic and dic_top is not None) else None,
+                        ta=float(ta_top) if (has_ta and ta_top is not None) else None,
+                        ph=float(ph_top) if (has_ph and ph_top is not None) else None,
+                        const=carb_constants,
+                        include_water=water_ionization,
+                        non_carb_ta_fn=non_carb_fn_top,
+                    )
+                    self.mp.pH = carb_spec["pH"]
+                    self.mp.carb_spec_top = carb_spec
+                    print(
+                        f"\n[MANTIS CARBONATE] Carbonate equilibrium chemistry enabled:\n"
+                        f"         Temperature: {temp_c:.1f} °C, Salinity: {salinity:.1f} PSU, Pressure: {pressure_bar:.1f} bar\n"
+                        f"         pH scale: {carb_constants.ph_scale.capitalize()} (scale factor = {carb_constants.scale_factor:.4f})\n"
+                        f"         Thermodynamic constants (Lueker et al. 2000, Mucci 1983, Millero 1995, Dickson 1990):\n"
+                        f"           pK1 = {carb_constants.pK1:.3f}, pK2 = {carb_constants.pK2:.3f}, pKw = {carb_constants.pKw:.3f}, K'sp(calcite) = {carb_constants.Ksp_calcite:.4f} (mol/m^3)^2\n"
+                        f"         adjust_omega = True:\n"
+                        f"           {adjust_msg}\n"
+                    )
+                else:
+                    if has_ta and has_dic and ta_top is not None and dic_top is not None:
+                        carb_spec = solve_carbonate_speciation_from_ta_dic(
+                            float(ta_top),
+                            float(dic_top),
+                            carb_constants,
+                            include_water=water_ionization,
+                            non_carb_ta_fn=non_carb_fn_top,
+                        )
+                    elif has_ph and has_dic and dic_top is not None and ph_top is not None:
+                        carb_spec = solve_carbonate_speciation_from_dic_ph(
+                            float(dic_top),
+                            float(ph_top),
+                            carb_constants,
+                            include_water=water_ionization,
+                            non_carb_ta_fn=non_carb_fn_top,
+                        )
+                    elif ta_top is not None and ph_top is not None:
+                        carb_spec = solve_carbonate_speciation_from_ta_ph(
+                            float(ta_top),
+                            float(ph_top),
+                            carb_constants,
+                            include_water=water_ionization,
+                            non_carb_ta_fn=non_carb_fn_top,
+                        )
+                    else:
+                        raise ValueError("Insufficient carbonate boundary conditions specified.")
+
+                    self.mp.pH = carb_spec["pH"]
+                    self.mp.carb_spec_top = carb_spec
+                    omega_line = ""
+                    if ca2_val_opt is not None:
+                        omega = (ca2_val_opt * carb_spec["CO3"]) / carb_constants.Ksp_calcite
+                        omega_state = "supersaturated" if omega > 1.05 else ("undersaturated" if omega < 0.95 else "near equilibrium")
+                        omega_line = f"           Overlying water calcite saturation state: Omega = {omega:.2f} ({omega_state}).\n"
+                    print(
+                        f"\n[MANTIS CARBONATE] Carbonate equilibrium chemistry enabled:\n"
+                        f"         Temperature: {temp_c:.1f} °C, Salinity: {salinity:.1f} PSU, Pressure: {pressure_bar:.1f} bar\n"
+                        f"         pH scale: {carb_constants.ph_scale.capitalize()} (scale factor = {carb_constants.scale_factor:.4f})\n"
+                        f"         Thermodynamic constants (Lueker et al. 2000, Mucci 1983, Millero 1995, Dickson 1990):\n"
+                        f"           pK1 = {carb_constants.pK1:.3f}, pK2 = {carb_constants.pK2:.3f}, pKw = {carb_constants.pKw:.3f}, K'sp(calcite) = {carb_constants.Ksp_calcite:.4f} (mol/m^3)^2\n"
+                        f"         adjust_omega = False: Using boundary conditions as is.\n"
+                        f"{omega_line}"
+                        f"           Top boundary speciation: DIC = {carb_spec['DIC']:.2f}, TA = {carb_spec['TA']:.2f} mol/m^3, pH = {carb_spec['pH']:.2f}.\n"
+                    )
         else:
             if ph_val is not None:
                 self.mp.pH = ph_val
@@ -1637,6 +1865,8 @@ class DiageneticModel:
             prep_dict["reactions"] = str(self.reactions_file) if self.reactions_file else None
             prep_dict["species"] = str(self.species_file)
             prep_dict["kinetic_constants"] = str(self.constants_file) if self.constants_file else None
+            prep_dict["carbonate_override"] = self.p_dict.get("carbonate_equilibrium_chemistry")
+            prep_dict["is_carbonate"] = is_carbonate
             if self.limiters_file and self.limiters_file.exists():
                 prep_dict["limiters"] = str(self.limiters_file)
             if self.equations_file:
@@ -1781,16 +2011,17 @@ class DiageneticModel:
             "pH": float(self.mp.pH) if self.mp.pH is not None else None,
         }
 
-        spec_consts_by_primary: dict[str, dict[str, float]] = {}
+        spec_consts_by_primary: dict[str, dict[str, Any]] = {}
         for _sys_cfg in speciation_defs.values():
             _prim = _sys_cfg.get("primary") or _sys_cfg.get("parent")
             _consts = _sys_cfg.get("constants")
             if isinstance(_prim, str) and isinstance(_consts, dict):
                 c_map = spec_consts_by_primary.setdefault(_prim, {})
                 for _ck, _cv in _consts.items():
-                    c_map[str(_ck)] = float(_cv)
+                    cv_val: Any = float(_cv) if np.ndim(_cv) == 0 else np.asarray(_cv, dtype=np.float64)
+                    c_map[str(_ck)] = cv_val
                     if str(_ck).startswith("pK"):
-                        c_map[str(_ck)[1:]] = 10.0 ** (-float(_cv))
+                        c_map[str(_ck)[1:]] = 10.0 ** (-cv_val)
 
         for sp_name, meta in species_defs.items():
             # Check partition for mixed species (e.g. Fe2_total: dissolved, sorbed)
@@ -1821,16 +2052,18 @@ class DiageneticModel:
                 frac_ctx = dict(eval_ctx)
                 if "constants" in meta and isinstance(meta["constants"], dict):
                     for c_name, c_val in meta["constants"].items():
-                        frac_ctx[c_name] = float(c_val)
+                        cv_f: Any = float(c_val) if np.ndim(c_val) == 0 else np.asarray(c_val, dtype=np.float64)
+                        frac_ctx[c_name] = cv_f
                         if c_name.startswith("pK"):
                             base_c = c_name[1:]
-                            frac_ctx[base_c] = 10.0 ** (-float(c_val))
+                            frac_ctx[base_c] = 10.0 ** (-cv_f)
                 frac_raw = meta["fraction"]
                 try:
                     if isinstance(frac_raw, (int, float)):
-                        f_val = float(frac_raw)
+                        f_val: Any = float(frac_raw)
                     else:
-                        f_val = float(eval(str(frac_raw), frac_ctx))
+                        raw_f_res = eval(str(frac_raw), frac_ctx)
+                        f_val = float(raw_f_res) if np.ndim(raw_f_res) == 0 else np.asarray(raw_f_res, dtype=np.float64)
                     setattr(self.mp, f"{sp_name.lower()}_frac", f_val)
                     eval_ctx[f"{sp_name.lower()}_frac"] = f_val
                 except Exception:
@@ -1926,7 +2159,12 @@ class DiageneticModel:
 
         # Depth-dependent hydrostatic pressure & temperature profiles for carbonate thermodynamics
         if is_carbonate and isinstance(carb_cfg, dict):
-            from mantis.seawater_carbonate import calc_carbonate_constants
+            from mantis.seawater_carbonate import (
+                calc_carbonate_constants,
+                solve_carbonate_speciation_from_dic_ph,
+                solve_carbonate_speciation_from_ta_dic,
+                solve_carbonate_speciation_from_ta_ph,
+            )
 
             T_z = T_profile
             ph_sc = str(carb_cfg.get("ph_scale", carb_cfg.get("pH_scale", self.p_dict.get("ph_scale", "free")))).lower().strip()
@@ -1942,6 +2180,48 @@ class DiageneticModel:
             self.mp.K1_carb = carb_z.K1
             self.mp.K2_carb = carb_z.K2
             self.mp.Ksp_calcite = carb_z.Ksp_calcite
+            self.mp.Ksp_aragonite = carb_z.Ksp_aragonite
+            self.mp.Kw_carb = carb_z.Kw
+            self.mp.pKw_carb = carb_z.pKw
+            self.mp.rho_sw_carb = carb_z.rho_sw
+
+            # Evaluate depth-dependent acid-base preset constants over (T_profile, S, P_z)
+            _apply_thermodynamic_presets(T_z, sal_val, P_z, ph_sc)
+
+            # Solve optional bottom carbonate boundary condition (e.g. bc_bot: {"DIC": ..., "pH": ...})
+            bot_blk = carb_cfg.get("bc_bot")
+            if isinstance(bot_blk, dict) and bot_blk:
+                b_dic = bot_blk.get("DIC", bot_blk.get("dic"))
+                b_ta = bot_blk.get("TA", bot_blk.get("ta"))
+                b_ph = bot_blk.get("pH", bot_blk.get("ph"))
+                if b_dic is not None and isinstance(b_dic, str):
+                    b_dic = self.Q_(b_dic).to("mol/m^3").magnitude
+                if b_ta is not None and isinstance(b_ta, str):
+                    b_ta = self.Q_(b_ta).to("mol/m^3").magnitude
+                n_bot = sum(v is not None for v in (b_dic, b_ta, b_ph))
+                if n_bot >= 2:
+                    const_bot = calc_carbonate_constants(
+                        temp_c=float(np.asarray(T_z).flat[-1]),
+                        salinity=sal_val,
+                        pressure_bar=float(np.asarray(P_z).flat[-1]),
+                        ph_scale=ph_sc,
+                    )
+                    non_carb_fn_bot = _make_non_carb_ta_fn(side="bot")
+                    w_ion = bool(getattr(self.mp, "water_ionization", True))
+                    if b_ta is not None and b_dic is not None:
+                        self.mp.carb_spec_bot = solve_carbonate_speciation_from_ta_dic(
+                            float(b_ta), float(b_dic), const_bot, include_water=w_ion, non_carb_ta_fn=non_carb_fn_bot
+                        )
+                    elif b_dic is not None and b_ph is not None:
+                        self.mp.carb_spec_bot = solve_carbonate_speciation_from_dic_ph(
+                            float(b_dic), float(b_ph), const_bot, include_water=w_ion, non_carb_ta_fn=non_carb_fn_bot
+                        )
+                    elif b_ta is not None and b_ph is not None:
+                        self.mp.carb_spec_bot = solve_carbonate_speciation_from_ta_ph(
+                            float(b_ta), float(b_ph), const_bot, include_water=w_ion, non_carb_ta_fn=non_carb_fn_bot
+                        )
+        else:
+            _apply_thermodynamic_presets(T_profile, sal_val, P_z, str(self.p_dict.get("ph_scale", "free")).lower().strip())
 
         # Sort species: included in transport vs diagnostic
         for sp_name, meta in species_defs.items():
@@ -1957,6 +2237,10 @@ class DiageneticModel:
 
         # Build boundary conditions from strictly parsed bc_map
         bc_map = copy.deepcopy(self._parsed_bc_map)
+        if "TBOH4" in bc_map and bc_map["TBOH4"].get("_auto_boron"):
+            from mantis.seawater_carbonate import calc_total_boron as _calc_tb
+            bc_map["TBOH4"]["top"] = float(_calc_tb(sal_val, rho_sw=rho_top))
+
         dbl_val = float(self.p_dict.get("diffusive_boundary_layer", self.p_dict.get("dbl", 0.0)))
         if dbl_val > 0.0:
             for sp_name, b_entry in bc_map.items():
@@ -1972,30 +2256,61 @@ class DiageneticModel:
                 else:
                     bc_map[sp_k]["top"] = float(ov)
 
-        # Carbonate system boundary condition consistency:
+        # Carbonate system boundary condition consistency (including DIC isotope companions & bc_bot)
         if is_carbonate and hasattr(self.mp, "carb_spec_top"):
             carb_spec = self.mp.carb_spec_top
+            old_dic_top = float(bc_map["DIC"].get("top") or 0.0) if "DIC" in bc_map else 0.0
             if "TA" in bc_map and bc_map["TA"].get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
                 bc_map["TA"]["top"] = carb_spec["TA"]
             if "DIC" in bc_map and bc_map["DIC"].get("type", "Dirichlet") in ("Dirichlet", "dissolved"):
                 bc_map["DIC"]["top"] = carb_spec["DIC"]
+                for comp_k, comp_m in species_defs.items():
+                    if isinstance(comp_m, dict) and comp_m.get("isotope_of") == "DIC" and comp_k in bc_map:
+                        std_k = comp_m.get("isotope_standard", "")
+                        if std_k in bc_map["DIC"] and std_k in iso_stds:
+                            bc_map[comp_k]["top"] = get_l_mass(
+                                float(carb_spec["DIC"]),
+                                float(bc_map["DIC"][std_k]),
+                                float(iso_stds[std_k]["ratio"]),
+                            )
+                        elif old_dic_top > 0.0:
+                            bc_map[comp_k]["top"] = float(bc_map[comp_k].get("top") or 0.0) * (float(carb_spec["DIC"]) / old_dic_top)
             if "CO3" in bc_map:
                 bc_map["CO3"]["top"] = carb_spec["CO3"]
             if "HCO3" in bc_map:
                 bc_map["HCO3"]["top"] = carb_spec["HCO3"]
 
+        if is_carbonate and hasattr(self.mp, "carb_spec_bot"):
+            bot_spec = self.mp.carb_spec_bot
+            if "TA" in bc_map:
+                bc_map["TA"]["bot_type"] = "Dirichlet"
+                bc_map["TA"]["bot"] = bot_spec["TA"]
+            if "DIC" in bc_map:
+                bc_map["DIC"]["bot_type"] = "Dirichlet"
+                bc_map["DIC"]["bot"] = bot_spec["DIC"]
+                for comp_k, comp_m in species_defs.items():
+                    if isinstance(comp_m, dict) and comp_m.get("isotope_of") == "DIC" and comp_k in bc_map:
+                        std_k = comp_m.get("isotope_standard", "")
+                        if std_k in bc_map["DIC"] and std_k in iso_stds:
+                            bc_map[comp_k]["bot_type"] = "Dirichlet"
+                            bc_map[comp_k]["bot"] = get_l_mass(
+                                float(bot_spec["DIC"]),
+                                float(bc_map["DIC"][std_k]),
+                                float(iso_stds[std_k]["ratio"]),
+                            )
+
         # 8. Compute molecular diffusion coefficients from species recipes
         # Import diff_lib module for diff_coeff functions
         import mantis.diff_lib as diff_lib_mod
 
+        deferred_diff_inherits: list[tuple[str, str]] = []
         for sp_name, meta in species_defs.items():
             diff_spec = meta.get("diffusion")
             fn_name = meta.get("diff_coeff_function")
 
-            # Check if this species inherits diffusion from another species
+            # Defer string diffusion inheritance until computed/default diffusivities are populated
             if isinstance(diff_spec, str):
-                if hasattr(D_mol, diff_spec):
-                    setattr(D_mol, sp_name, getattr(D_mol, diff_spec))
+                deferred_diff_inherits.append((sp_name, diff_spec))
                 continue
 
             # Determine function name from diff_coeff_function or dict 'type'
@@ -2042,12 +2357,14 @@ class DiageneticModel:
                 else:
                     raise AttributeError(f"Diffusion function '{fn_name}' for species '{sp_name}' not found in species.py or diff_lib.")
 
-        # Populate default Boudreau (1997) molecular diffusivities for carbonate sub-species
+        # Populate default Boudreau (1997) molecular diffusivities for carbonate & water sub-species
         # when species-resolved diffusion is enabled and no explicit override was provided.
         if is_carbonate and getattr(self.mp, "species_resolved_diffusion", True):
-            for sub_sp in ("CO2", "HCO3", "CO3"):
+            for sub_sp in ("CO2", "HCO3", "CO3", "Hplus", "OH"):
                 sub_meta = species_defs.get(sub_sp, {})
-                if not isinstance(sub_meta, dict) or sub_meta.get("diffusion") is None:
+                if not isinstance(sub_meta, dict) or (
+                    sub_meta.get("diffusion") is None and sub_meta.get("diff_coeff_function") is None
+                ):
                     d_params = diff_lib_mod.DEFAULT_SPECIATED_DIFFUSION[sub_sp]
                     d_sub_val = diff_lib_mod.diff_coeff(
                         T=T_profile,
@@ -2058,6 +2375,20 @@ class DiageneticModel:
                         P=P_z,
                     )
                     setattr(D_mol, sub_sp, d_sub_val)
+
+        # Second pass for inherited string diffusivities (supports chained references too)
+        for _ in range(max(1, len(deferred_diff_inherits))):
+            if not deferred_diff_inherits:
+                break
+            remaining: list[tuple[str, str]] = []
+            for sp_name, target_sp in deferred_diff_inherits:
+                if hasattr(D_mol, target_sp) and target_sp not in dict(remaining):
+                    setattr(D_mol, sp_name, getattr(D_mol, target_sp))
+                else:
+                    remaining.append((sp_name, target_sp))
+            if len(remaining) == len(deferred_diff_inherits):
+                break
+            deferred_diff_inherits = remaining
 
         # Lumped mixed-phase diffusion scaling (porewater retardation)
         from mantis.diff_lib import (
@@ -2306,8 +2637,8 @@ class DiageneticModel:
         self.setup(plot_queue=plot_queue)
 
         # Record simulation start metrics
-        from datetime import datetime
         import time
+        from datetime import datetime
 
         run_start_datetime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         self.mp.run_start_time = run_start_datetime
