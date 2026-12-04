@@ -153,7 +153,7 @@ axs[1, 3].grid(True, linestyle="--", alpha=0.5)
 axs[1, 3].set_title("Porewater pH")
 
 plt.tight_layout()
-out_fig = DIR / "luff_measured_vs_modeled.png"
+out_fig = DIR / "luff_measured_vs_modeled.svg"
 out_pdf = DIR / "luff_measured_vs_modeled.pdf"
 plt.savefig(out_fig, dpi=200)
 plt.savefig(out_pdf)
