@@ -20,8 +20,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 10-cm Van de Velde et al. (2016) Sediment Diagenesis Simulation (no isotopes).
 
-Solves the coupled reactive-transport system using the analytical Jacobian
-and Numba Block TDMA solver (solve_block_tridiagonal_thomas), driven by the
+Solves the coupled reactive-transport system using the monolithic
+Newton-Raphson solver with analytical Jacobian, driven by the
 declarative DiageneticModel interface.
 
 Usage:

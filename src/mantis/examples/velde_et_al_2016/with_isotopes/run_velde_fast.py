@@ -20,8 +20,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 10-meter Velde Sediment Diagenesis Simulation with Pyrite Precipitation and Sulfur Isotopes.
 
-Solves the coupled reactive-transport system using the analytical Jacobian
-and Numba Block TDMA solver (solve_block_tridiagonal_thomas), driven by the
+Solves the coupled reactive-transport system using the monolithic
+Newton-Raphson solver with analytical Jacobian, driven by the
 declarative DiageneticModel interface.
 
 Usage:
