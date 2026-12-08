@@ -434,4 +434,78 @@ reactions = [
 
 A working example of full carbonate mineral diagenesis using canonical single-line ~<->~ equilibria is in ~examples/Luff_and_Wallmann_2003~ (and with C/S isotopes in ~examples/velde_et_al_2016/with_isotopes_CaCO_dissolution~).
 
+* Time-Dependent Sedimentation Rates and Dynamic Compaction
+
+In marine and lacustrine sediments, the burial rate \(\omega(t)\) often varies over time (for example, across glacial-interglacial cycles, storm or flood deposition pulses, or land-use shifts). Because MANTIS uses an Eulerian depth coordinate \(z\) measured downward from the sediment-water interface (SWI), any change in \(\omega(t)\) immediately changes the downward velocity of buried horizons relative to the moving SWI.
+
+MANTIS supports time-dependent sedimentation rates in two ways:
+1. Passing a Python callable ~w=lambda t: ...~ (in \(\text{m/s}\), where ~t~ is simulation time in seconds) directly to ~model.configure(...)~.
+2. Updating ~"w"~ dynamically at runtime through MANTIS's server mode (see the next section).
+
+** Compaction Modes (~compaction_mode~)
+
+When \(\omega(t)\) changes, the porosity profile \(\phi(z, t)\) can be treated under three different physical regimes controlled by ~phi["compaction_mode"]~:
+
+- ~"steady"~ *(default)*: Assumes steady-state mechanical compaction (\(\partial \phi / \partial t = 0\)) in the SWI reference frame—appropriate when porewater drains freely and porosity is controlled primarily by overburden stress. Solid and porewater burial velocities adjust instantaneously throughout the column to conserve mass:
+\[ w_{\text{solid}}(z, t) = \omega(t) \frac{1 - \phi_\infty}{1 - \phi(z)}, \qquad w_{\text{pw}}(z, t) = \frac{\omega(t)\phi_\infty - v_{\text{adv}}\phi_0}{\phi(z)} \]
+- ~"prescribed"~: Accepts a time-varying porosity callable ~phi=lambda z, t: ...~ (or live profile updates via server mode), computing \(\partial \phi / \partial t = (\phi^{n+1} - \phi^n) / \Delta t\) at each step.
+- ~"age_coupled"~: Tracks transient mean sediment particle age \(\tau(z, t)\) via an implicit advection-diffusion aging equation (including bioturbation \(D_b\)) and couples it to exponential compaction:
+\[ \phi(z, t) = \phi_\infty + (\phi_0 - \phi_\infty) \exp\!\left(-\frac{\tau(z, t)}{\tau_{\text{comp}}}\right) \]
+If ~"compaction_timescale"~ is omitted, MANTIS automatically calibrates \(\tau_{\text{comp}}\) from ~decay~ (or ~half_depth~) and the initial sedimentation rate so the spin-up begins at self-consistent steady state. Doubling \(\omega\) then advects younger, higher-porosity sediment downward into the column.
+
+In both ~"prescribed"~ and ~"age_coupled"~ modes, MANTIS uses the conservative storage term \((\phi_{\text{eff}}^{n+1} V C^{n+1} - \phi_{\text{eff}}^n V C^n)/\Delta t\) and integrates the full fluid and solid continuity equations upward from \(z = L\) to obtain exact face fluxes:
+\[ F_{s, i-1/2} = F_{s, i+1/2} - \frac{\partial \phi_i}{\partial t} \Delta x_i, \qquad F_{p, i-1/2} = F_{p, i+1/2} + \frac{\partial \phi_i}{\partial t} \Delta x_i \]
+Porosity-dependent tortuosity and molecular diffusivities are refreshed automatically whenever \(\phi(z, t)\) changes.
+
+#+BEGIN_SRC jupyter-python
+SEC_PER_YR = 365.25 * 86400.0
+w_init = 0.001 / SEC_PER_YR   # 0.1 cm/yr
+w_fast = 0.002 / SEC_PER_YR   # 0.2 cm/yr
+
+model.configure(
+    w=lambda t: w_init if t < 100.0 * SEC_PER_YR else w_fast,
+    phi={
+        "top": 0.88,
+        "bottom": 0.74,
+        "decay": "3 cm",
+        "compaction_mode": "age_coupled",
+        "compaction_timescale": "30 yr",  # Optional; auto-calibrated if omitted
+    },
+)
+#+END_SRC
+
+* Running Mantis as a Server (External Process Coupling)
+
+For coupled Earth-system, water-column, or biogeochemical box models—whether written in Python or another language (C, Fortran, Julia, R)—MANTIS can run as a persistent server over a Linux Unix domain socket (~AF_UNIX~). After an optional spin-up to steady state, MANTIS pauses and exchanges lock-step updates and fluxes with the external driver process.
+
+** Configuring Server Mode
+
+Add the server keywords to ~model.configure(...)~:
+
+#+BEGIN_SRC jupyter-python
+model.configure(
+    server_mode=True,
+    server_waits_for_steady_state=True,  # Spin up to steady state before listening
+    server_waits_for=["species.POC_fast.bc_top", "species.POC_slow.bc_top"],
+    server_returns=["top.flux.O2", "top.flux.SO4", "top.flux.Fe2_total", "bottom.flux.FeS"],
+    server_socket="/tmp/mantis_velde_server.sock",
+)
+#+END_SRC
+
+- ~server_waits_for~: Ordered list of parameters MANTIS expects on every step from the driver, such as ~"species.<SP>.bc_top"~ (or ~"top.bc.<SP>"~), ~"species.<SP>.bc_bot"~, isotope deltas (~"species.<SP>.bc_top.d34S"~), ~"w"~, or ~"phi"~.
+- ~server_returns~: Ordered list of outputs returned after each step — ~"top.flux.<SP>"~ (positive downward into sediment across the SWI, including DBL and bioirrigation exchange), ~"bottom.flux.<SP>"~ (burial flux leaving \(z = L\)), ~"top.conc.<SP>"~, or ~"bottom.conc.<SP>"~ (in SI units: \(\text{mol}/(\text{m}^2 \cdot \text{s})\) for fluxes and \(\text{mol}/\text{m}^3\) for concentrations). Set to ~None~ when no return values are needed.
+- ~server_socket~: Unix socket path (can also be set at launch via ~--socket <path>~ or ~MANTIS_SERVER_SOCKET~).
+
+** What the External Driver Process Needs to Do
+
+The driver communicates using newline-delimited JSON (NDJSON, one UTF-8 JSON message per ~\n~-terminated line) over the Unix domain socket. A complete coupled cycle consists of four stages:
+
+1. **Connect and Handshake**: Open the ~AF_UNIX~ stream socket (MANTIS binds and listens before spin-up so the driver can connect immediately without racing startup) and send ~{"cmd": "handshake"}\n~. MANTIS replies once spin-up finishes with protocol metadata, active species, grid depths ~z~, and current simulation time.
+2. **Lock-Step Coupling Loop with ~dt~ Synchronization**: On each coupling interval, the driver sends a JSON array ~[dt, val_0, val_1, ...]\n~ (or ~{"cmd": "step", "dt": dt, "values": [...]}\n~) matching the exact order of ~server_waits_for~. Passing ~dt~ (in seconds or as a unit string such as ~"2 yr"~) on every step ensures that MANTIS stays synchronized even if the driver uses a variable timestep or drops ~dt~ after a coarse-timestep spin-up: MANTIS clamps its internal adaptive substepping to finish at exact \(t + \Delta t\) and returns ~{"status": "ok", "time": ..., "dt_achieved": ..., "substeps": ..., "newton_iters": ..., "values": [...]}\n~ containing the substep-averaged fluxes (e.g. \(\ce{O2}\), \(\ce{SO4^2-}\), \(\ce{Fe^2+}\), \(\ce{FeS}\)) for that interval.
+3. **Optional State Queries / Checkpoints**: The driver may send ~{"cmd": "get_state", "species": [...]}\n~ or ~{"cmd": "save_state", "path": "..."}\n~ without advancing time.
+4. **Clean Shutdown**: When finished, the driver sends ~{"cmd": "shutdown"}\n~ so MANTIS exits the server loop, writes final CSV/state outputs, and removes the socket file.
+
+For Python drivers, MANTIS provides the lightweight ~MantisClient~ helper (~from mantis import MantisClient~). A full two-terminal working example (driving \(\ce{CH2O}\) delivery with a 1000-year sinusoidal cycle at \(\Delta t = 2\text{ yr}\)) is provided in ~examples/velde_with_server/~.
+
+
 
