@@ -499,6 +499,14 @@ class DiageneticModel:
             "newton_max_acceptable": 8,
             "use_numerical_jacobian": False,
             "blas_threads": None,
+
+            # External-process server mode
+            "server_mode": False,
+            "server_waits_for_steady_state": True,
+            "server_waits_for": [],
+            "server_returns": None,
+            "server_socket": None,
+            "server_timeout": None,
         })
 
     _PHYSICAL_PARAM_UNITS: dict[str, tuple[str, str]] = {
@@ -524,6 +532,10 @@ class DiageneticModel:
         "depth": ("meter", "length unit, e.g. 'cm', 'm'"),
         "attenuation": ("meter", "length unit, e.g. 'cm', 'm'"),
         "decay": ("meter", "length unit, e.g. 'cm', 'm'"),
+        "z_decay": ("meter", "length unit, e.g. 'cm', 'm'"),
+        "half_depth": ("meter", "length unit, e.g. 'cm', 'm'"),
+        "z_half": ("meter", "length unit, e.g. 'cm', 'm'"),
+        "compaction_timescale": ("seconds", "time unit, e.g. 'yr', 'kyr', 's'"),
         "pressure": ("bar", "pressure unit, e.g. 'bar', 'atm', 'dbar', 'MPa'"),
     }
 
@@ -755,6 +767,30 @@ class DiageneticModel:
                 self.p_dict["blas_threads"] = normalize_blas_threads(val, param_name="blas_threads")
             elif key == "species_resolved_diffusion":
                 self.p_dict["species_resolved_diffusion"] = bool(val)
+            elif key == "w" and callable(val):
+                self.p_dict["w"] = val
+            elif key == "phi":
+                if callable(val):
+                    self.p_dict["phi"] = val
+                elif isinstance(val, dict):
+                    c_phi = self._convert_value(val)
+                    if "compaction_mode" in c_phi and c_phi["compaction_mode"] is not None:
+                        c_phi["compaction_mode"] = str(c_phi["compaction_mode"]).strip().lower()
+                    self.p_dict["phi"] = c_phi
+                else:
+                    self.p_dict["phi"] = self._convert_value(val, param_name=key)
+            elif key == "server_mode":
+                self.p_dict["server_mode"] = bool(val)
+            elif key == "server_waits_for_steady_state":
+                self.p_dict["server_waits_for_steady_state"] = bool(val)
+            elif key == "server_waits_for":
+                self.p_dict["server_waits_for"] = [] if val is None else list(val)
+            elif key == "server_returns":
+                self.p_dict["server_returns"] = None if val is None else list(val)
+            elif key == "server_socket":
+                self.p_dict["server_socket"] = None if val is None else str(val)
+            elif key == "server_timeout":
+                self.p_dict["server_timeout"] = None if val is None else float(val)
             else:
                 self.p_dict[key] = self._convert_value(val, param_name=key)
 
@@ -966,6 +1002,13 @@ class DiageneticModel:
             metavar="LENGTH",
             help=f"Plotted display depth, e.g. '0.5 m' (default: {cur_disp_len} m)",
         )
+        parser.add_argument(
+            "--server-socket",
+            "--socket",
+            dest="server_socket",
+            metavar="PATH",
+            help="Unix domain socket path for server mode",
+        )
 
         parsed, _ = parser.parse_known_args(args)
 
@@ -1041,6 +1084,8 @@ class DiageneticModel:
             self.configure(max_depth=parsed.max_depth)
         if parsed.display_length is not None:
             self.configure(display_length=parsed.display_length)
+        if parsed.server_socket is not None:
+            self.configure(server_socket=parsed.server_socket)
 
     def _load_species_definitions(self) -> dict[str, Any]:
         """Loads and parses the species definitions dictionary from species.py."""
@@ -1936,13 +1981,30 @@ class DiageneticModel:
         self.mp.max_depth = float(mesh.faceCoordinates[-1])
         if not hasattr(self.mp, "display_length") or self.mp.display_length is None:
             self.mp.display_length = self.mp.max_depth
+
+        self.mp._w_callable = None
+        if callable(getattr(self.mp, "w", None)):
+            self.mp._w_callable = self.mp.w
+            self.mp.w = float(self.mp._w_callable(0.0))
+
+        self.mp._phi_callable = None
+        self.mp.compaction_mode = "steady"
         if isinstance(self.mp.phi, dict):
             from mantis.diff_lib import compute_porosity_profile
-            phi_top = float(self.mp.phi.get("top", 0.9))
-            phi_bottom_val = self.mp.phi.get("bottom", self.mp.phi.get("inf", 0.8))
+
+            phi_cfg = dict(self.mp.phi)
+            comp_mode = str(phi_cfg.get("compaction_mode", "steady")).strip().lower()
+            if comp_mode not in ("steady", "prescribed", "age_coupled"):
+                raise ValueError(
+                    f"Invalid phi['compaction_mode']={comp_mode!r}. "
+                    "Expected 'steady', 'prescribed', or 'age_coupled'."
+                )
+            self.mp.compaction_mode = comp_mode
+            phi_top = float(phi_cfg.get("top", 0.9))
+            phi_bottom_val = phi_cfg.get("bottom", phi_cfg.get("inf", 0.8))
             phi_bottom = float(phi_bottom_val) if phi_bottom_val is not None else 0.8
-            z_half = self.mp.phi.get("half_depth", self.mp.phi.get("z_half", None))
-            z_decay = self.mp.phi.get("decay", self.mp.phi.get("z_decay", None))
+            z_half = phi_cfg.get("half_depth", phi_cfg.get("z_half", None))
+            z_decay = phi_cfg.get("decay", phi_cfg.get("z_decay", None))
             phi_arr = compute_porosity_profile(
                 z,
                 phi_top=phi_top,
@@ -1950,9 +2012,29 @@ class DiageneticModel:
                 z_half=z_half,
                 z_decay=z_decay,
             )
+            self.mp._phi_top = phi_top
+            self.mp._phi_bottom = phi_bottom
+            if z_half is not None:
+                self.mp._phi_z_decay = float(self._convert_value(z_half, param_name="z_half")) / np.log(2.0)
+            elif z_decay is not None:
+                self.mp._phi_z_decay = float(self._convert_value(z_decay, param_name="z_decay"))
+            else:
+                self.mp._phi_z_decay = 0.02
+            tau_raw = phi_cfg.get("compaction_timescale", None)
+            self.mp._phi_compaction_timescale = (
+                float(self._convert_value(tau_raw, param_name="compaction_timescale"))
+                if tau_raw is not None
+                else None
+            )
             self.mp.phi = CellVariable(name="porosity", mesh=mesh, value=phi_arr)
         elif callable(self.mp.phi):
-            self.mp.phi = CellVariable(name="porosity", mesh=mesh, value=self.mp.phi(z))
+            sig_phi = inspect.signature(self.mp.phi)
+            if len(sig_phi.parameters) >= 2:
+                self.mp._phi_callable = self.mp.phi
+                self.mp.compaction_mode = "prescribed"
+                self.mp.phi = CellVariable(name="porosity", mesh=mesh, value=self.mp._phi_callable(z, 0.0))
+            else:
+                self.mp.phi = CellVariable(name="porosity", mesh=mesh, value=self.mp.phi(z))
         else:
             self.mp.phi = CellVariable(name="porosity", mesh=mesh, value=self.mp.phi)
 
@@ -2302,169 +2384,176 @@ class DiageneticModel:
         # 8. Compute molecular diffusion coefficients from species recipes
         # Import diff_lib module for diff_coeff functions
         import mantis.diff_lib as diff_lib_mod
-
-        deferred_diff_inherits: list[tuple[str, str]] = []
-        for sp_name, meta in species_defs.items():
-            diff_spec = meta.get("diffusion")
-            fn_name = meta.get("diff_coeff_function")
-
-            # Defer string diffusion inheritance until computed/default diffusivities are populated
-            if isinstance(diff_spec, str):
-                deferred_diff_inherits.append((sp_name, diff_spec))
-                continue
-
-            # Determine function name from diff_coeff_function or dict 'type'
-            if fn_name is None and isinstance(diff_spec, dict):
-                fn_name = diff_spec.get("type", "diff_coeff")
-
-            if fn_name is not None:
-                # 1. Look up function in species.py module first, then diff_lib
-                diff_fn = None
-                if hasattr(self, "_species_mod") and hasattr(self._species_mod, fn_name):
-                    diff_fn = getattr(self._species_mod, fn_name)
-                elif hasattr(diff_lib_mod, fn_name):
-                    diff_fn = getattr(diff_lib_mod, fn_name)
-
-                if diff_fn is not None:
-                    sig = inspect.signature(diff_fn)
-                    kwargs: dict[str, Any] = {}
-                    if "T" in sig.parameters:
-                        kwargs["T"] = T_profile
-                    if "T_profile" in sig.parameters:
-                        kwargs["T_profile"] = T_profile
-                    if "temp" in sig.parameters:
-                        kwargs["temp"] = T_profile
-                    if "phi" in sig.parameters:
-                        kwargs["phi"] = self.mp.phi
-                    if "S" in sig.parameters:
-                        kwargs["S"] = sal_val
-                    if "salinity" in sig.parameters:
-                        kwargs["salinity"] = sal_val
-                    if "P" in sig.parameters:
-                        kwargs["P"] = P_z
-                    if "pressure" in sig.parameters:
-                        kwargs["pressure"] = P_z
-                    if isinstance(diff_spec, dict):
-                        if "m0" in sig.parameters and "m0" in diff_spec:
-                            kwargs["m0"] = diff_spec["m0"]
-                        if "m1" in sig.parameters and "m1" in diff_spec:
-                            kwargs["m1"] = diff_spec["m1"]
-                    try:
-                        d_val = diff_fn(**kwargs)
-                        setattr(D_mol, sp_name, d_val)
-                    except Exception as e:
-                        raise RuntimeError(f"Failed to compute diffusion for '{sp_name}' with {fn_name}(): {e}")
-                else:
-                    raise AttributeError(f"Diffusion function '{fn_name}' for species '{sp_name}' not found in species.py or diff_lib.")
-
-        # Populate default Boudreau (1997) molecular diffusivities for carbonate & water sub-species
-        # when species-resolved diffusion is enabled and no explicit override was provided.
-        if is_carbonate and getattr(self.mp, "species_resolved_diffusion", True):
-            for sub_sp in ("CO2", "HCO3", "CO3", "Hplus", "OH"):
-                sub_meta = species_defs.get(sub_sp, {})
-                if not isinstance(sub_meta, dict) or (
-                    sub_meta.get("diffusion") is None and sub_meta.get("diff_coeff_function") is None
-                ):
-                    d_params = diff_lib_mod.DEFAULT_SPECIATED_DIFFUSION[sub_sp]
-                    d_sub_val = diff_lib_mod.diff_coeff(
-                        T=T_profile,
-                        m0=d_params["m0"],
-                        m1=d_params["m1"],
-                        phi=self.mp.phi,
-                        S=sal_val,
-                        P=P_z,
-                    )
-                    setattr(D_mol, sub_sp, d_sub_val)
-
-        # Second pass for inherited string diffusivities (supports chained references too)
-        for _ in range(max(1, len(deferred_diff_inherits))):
-            if not deferred_diff_inherits:
-                break
-            remaining: list[tuple[str, str]] = []
-            for sp_name, target_sp in deferred_diff_inherits:
-                if hasattr(D_mol, target_sp) and target_sp not in dict(remaining):
-                    setattr(D_mol, sp_name, getattr(D_mol, target_sp))
-                else:
-                    remaining.append((sp_name, target_sp))
-            if len(remaining) == len(deferred_diff_inherits):
-                break
-            deferred_diff_inherits = remaining
-
-        # Lumped mixed-phase diffusion scaling (porewater retardation)
         from mantis.diff_lib import (
             evaluate_mixed_phase_fractions,
             is_mixed_species_dynamic,
             resolve_mixed_isotope_alpha,
         )
 
-        mixed_items = sorted(
-            species_defs.items(),
-            key=lambda kv: ("isotope_of" in kv[1]) if isinstance(kv[1], dict) else False,
-        )
-        for sp_name, meta in mixed_items:
-            if not isinstance(meta, dict) or meta.get("phase") != "mixed" or not hasattr(D_mol, sp_name):
-                continue
+        def _compute_D_mol_for_phi(phi_input: Any) -> None:
+            phi_arr_cur = np.asarray(getattr(phi_input, "value", phi_input), dtype=np.float64)
+            dstopw_cur = (1.0 - phi_arr_cur) / np.maximum(phi_arr_cur, 1e-6)
+            deferred_diff_inherits: list[tuple[str, str]] = []
+            for sp_name, meta in species_defs.items():
+                diff_spec = meta.get("diffusion")
+                fn_name = meta.get("diff_coeff_function")
 
-            if is_mixed_species_dynamic(sp_name, species_defs, speciation_defs, self.mp):
-                # Dynamic partitioning f_dis(z, t) will be applied directly in the conservative
-                # two-phase transport stencil using unscaled D_mol.<sp_name>.
-                setattr(D_mol, f"{sp_name}_diss_frac", 1.0)
-                continue
+                # Defer string diffusion inheritance until computed/default diffusivities are populated
+                if isinstance(diff_spec, str):
+                    deferred_diff_inherits.append((sp_name, diff_spec))
+                    continue
 
-            diss_frac: float | np.ndarray = 1.0
-            is_companion = "isotope_of" in meta
-            parent_name = meta.get("isotope_of")
+                # Determine function name from diff_coeff_function or dict 'type'
+                if fn_name is None and isinstance(diff_spec, dict):
+                    fn_name = diff_spec.get("type", "diff_coeff")
 
-            if is_companion and parent_name in species_defs:
-                parent_diss = getattr(
-                    self.mp,
-                    f"{parent_name}_dis_frac",
-                    getattr(
+                if fn_name is not None:
+                    # 1. Look up function in species.py module first, then diff_lib
+                    diff_fn = None
+                    if hasattr(self, "_species_mod") and hasattr(self._species_mod, fn_name):
+                        diff_fn = getattr(self._species_mod, fn_name)
+                    elif hasattr(diff_lib_mod, fn_name):
+                        diff_fn = getattr(diff_lib_mod, fn_name)
+
+                    if diff_fn is not None:
+                        sig = inspect.signature(diff_fn)
+                        kwargs: dict[str, Any] = {}
+                        if "T" in sig.parameters:
+                            kwargs["T"] = T_profile
+                        if "T_profile" in sig.parameters:
+                            kwargs["T_profile"] = T_profile
+                        if "temp" in sig.parameters:
+                            kwargs["temp"] = T_profile
+                        if "phi" in sig.parameters:
+                            kwargs["phi"] = phi_input
+                        if "S" in sig.parameters:
+                            kwargs["S"] = sal_val
+                        if "salinity" in sig.parameters:
+                            kwargs["salinity"] = sal_val
+                        if "P" in sig.parameters:
+                            kwargs["P"] = P_z
+                        if "pressure" in sig.parameters:
+                            kwargs["pressure"] = P_z
+                        if isinstance(diff_spec, dict):
+                            if "m0" in sig.parameters and "m0" in diff_spec:
+                                kwargs["m0"] = diff_spec["m0"]
+                            if "m1" in sig.parameters and "m1" in diff_spec:
+                                kwargs["m1"] = diff_spec["m1"]
+                        try:
+                            d_val = diff_fn(**kwargs)
+                            setattr(D_mol, sp_name, d_val)
+                        except Exception as e:
+                            raise RuntimeError(f"Failed to compute diffusion for '{sp_name}' with {fn_name}(): {e}")
+                    else:
+                        raise AttributeError(f"Diffusion function '{fn_name}' for species '{sp_name}' not found in species.py or diff_lib.")
+
+            # Populate default Boudreau (1997) molecular diffusivities for carbonate & water sub-species
+            # when species-resolved diffusion is enabled and no explicit override was provided.
+            if is_carbonate and getattr(self.mp, "species_resolved_diffusion", True):
+                for sub_sp in ("CO2", "HCO3", "CO3", "Hplus", "OH"):
+                    sub_meta = species_defs.get(sub_sp, {})
+                    if not isinstance(sub_meta, dict) or (
+                        sub_meta.get("diffusion") is None and sub_meta.get("diff_coeff_function") is None
+                    ):
+                        d_params = diff_lib_mod.DEFAULT_SPECIATED_DIFFUSION[sub_sp]
+                        d_sub_val = diff_lib_mod.diff_coeff(
+                            T=T_profile,
+                            m0=d_params["m0"],
+                            m1=d_params["m1"],
+                            phi=phi_input,
+                            S=sal_val,
+                            P=P_z,
+                        )
+                        setattr(D_mol, sub_sp, d_sub_val)
+
+            # Second pass for inherited string diffusivities (supports chained references too)
+            for _ in range(max(1, len(deferred_diff_inherits))):
+                if not deferred_diff_inherits:
+                    break
+                remaining: list[tuple[str, str]] = []
+                for sp_name, target_sp in deferred_diff_inherits:
+                    if hasattr(D_mol, target_sp) and target_sp not in dict(remaining):
+                        setattr(D_mol, sp_name, getattr(D_mol, target_sp))
+                    else:
+                        remaining.append((sp_name, target_sp))
+                if len(remaining) == len(deferred_diff_inherits):
+                    break
+                deferred_diff_inherits = remaining
+
+            # Lumped mixed-phase diffusion scaling (porewater retardation)
+            mixed_items = sorted(
+                species_defs.items(),
+                key=lambda kv: ("isotope_of" in kv[1]) if isinstance(kv[1], dict) else False,
+            )
+            for sp_name, meta in mixed_items:
+                if not isinstance(meta, dict) or meta.get("phase") != "mixed" or not hasattr(D_mol, sp_name):
+                    continue
+
+                if is_mixed_species_dynamic(sp_name, species_defs, speciation_defs, self.mp):
+                    # Dynamic partitioning f_dis(z, t) will be applied directly in the conservative
+                    # two-phase transport stencil using unscaled D_mol.<sp_name>.
+                    setattr(D_mol, f"{sp_name}_diss_frac", 1.0)
+                    continue
+
+                diss_frac: float | np.ndarray = 1.0
+                is_companion = "isotope_of" in meta
+                parent_name = meta.get("isotope_of")
+
+                if is_companion and parent_name in species_defs:
+                    parent_diss = getattr(
                         self.mp,
-                        f"{parent_name}_dissolved",
-                        getattr(self.mp, "fe2_dis_frac", getattr(self.mp, "Fe2_diss", 1.0)),
-                    ),
-                )
-                parent_diss_val = (
-                    float(parent_diss) if np.ndim(parent_diss) == 0 else np.asarray(parent_diss, dtype=np.float64)
-                )
-                alpha_val = resolve_mixed_isotope_alpha(
-                    sp_name,
-                    parent_name,
-                    self.mp,
-                    speciation_defs=speciation_defs,
-                    species_defs=species_defs,
-                )
-                if alpha_val is not None:
-                    # f_dis_iso = f_dis / (f_dis + alpha_eq * (1 - f_dis))
-                    # where alpha_eq = R_sorbed / R_dissolved
-                    denom_iso = parent_diss_val + float(alpha_val) * (1.0 - parent_diss_val)
-                    diss_frac = parent_diss_val / np.maximum(denom_iso, 1e-12)
-                else:
-                    diss_frac = parent_diss_val
+                        f"{parent_name}_dis_frac",
+                        getattr(
+                            self.mp,
+                            f"{parent_name}_dissolved",
+                            getattr(self.mp, "fe2_dis_frac", getattr(self.mp, "Fe2_diss", 1.0)),
+                        ),
+                    )
+                    parent_diss_val = (
+                        float(parent_diss) if np.ndim(parent_diss) == 0 else np.asarray(parent_diss, dtype=np.float64)
+                    )
+                    alpha_val = resolve_mixed_isotope_alpha(
+                        sp_name,
+                        parent_name,
+                        self.mp,
+                        speciation_defs=speciation_defs,
+                        species_defs=species_defs,
+                    )
+                    if alpha_val is not None:
+                        # f_dis_iso = f_dis / (f_dis + alpha_eq * (1 - f_dis))
+                        # where alpha_eq = R_sorbed / R_dissolved
+                        denom_iso = parent_diss_val + float(alpha_val) * (1.0 - parent_diss_val)
+                        diss_frac = parent_diss_val / np.maximum(denom_iso, 1e-12)
+                    else:
+                        diss_frac = parent_diss_val
 
-                setattr(self.mp, f"{sp_name}_dis_frac", diss_frac)
-                setattr(self.mp, f"{sp_name}_dissolved", diss_frac)
-                setattr(self.mp, f"{sp_name}_sorbed", 1.0 - diss_frac)
-            else:
-                part = meta.get("partition", {})
-                if isinstance(part, dict) and "dissolved" in part:
-                    try:
-                        part_ctx = dict(eval_ctx)
-                        if sp_name in spec_consts_by_primary:
-                            part_ctx.update(spec_consts_by_primary[sp_name])
-                        raw_diss = eval(str(part["dissolved"]), part_ctx)
-                        diss_frac = float(raw_diss) if np.ndim(raw_diss) == 0 else np.asarray(raw_diss, dtype=np.float64)
-                        setattr(self.mp, f"{sp_name}_dis_frac", diss_frac)
-                        setattr(self.mp, f"{sp_name}_dissolved", diss_frac)
-                        setattr(self.mp, f"{sp_name}_sorbed", 1.0 - diss_frac)
-                    except Exception:
+                    setattr(self.mp, f"{sp_name}_dis_frac", diss_frac)
+                    setattr(self.mp, f"{sp_name}_dissolved", diss_frac)
+                    setattr(self.mp, f"{sp_name}_sorbed", 1.0 - diss_frac)
+                else:
+                    part = meta.get("partition", {})
+                    if isinstance(part, dict) and "dissolved" in part:
+                        try:
+                            part_ctx = dict(eval_ctx)
+                            part_ctx["phi"] = phi_arr_cur
+                            part_ctx["dstopw"] = dstopw_cur
+                            if sp_name in spec_consts_by_primary:
+                                part_ctx.update(spec_consts_by_primary[sp_name])
+                            raw_diss = eval(str(part["dissolved"]), part_ctx)
+                            diss_frac = float(raw_diss) if np.ndim(raw_diss) == 0 else np.asarray(raw_diss, dtype=np.float64)
+                            setattr(self.mp, f"{sp_name}_dis_frac", diss_frac)
+                            setattr(self.mp, f"{sp_name}_dissolved", diss_frac)
+                            setattr(self.mp, f"{sp_name}_sorbed", 1.0 - diss_frac)
+                        except Exception:
+                            diss_frac = getattr(self.mp, f"{sp_name}_dissolved", getattr(self.mp, f"{sp_name}_dis_frac", getattr(self.mp, "Fe2_diss", getattr(self.mp, "fe2_dis_frac", 1.0))))
+                    else:
                         diss_frac = getattr(self.mp, f"{sp_name}_dissolved", getattr(self.mp, f"{sp_name}_dis_frac", getattr(self.mp, "Fe2_diss", getattr(self.mp, "fe2_dis_frac", 1.0))))
-                else:
-                    diss_frac = getattr(self.mp, f"{sp_name}_dissolved", getattr(self.mp, f"{sp_name}_dis_frac", getattr(self.mp, "Fe2_diss", getattr(self.mp, "fe2_dis_frac", 1.0))))
 
-            setattr(D_mol, sp_name, getattr(D_mol, sp_name) * diss_frac)
-            setattr(D_mol, f"{sp_name}_diss_frac", diss_frac)
+                setattr(D_mol, sp_name, getattr(D_mol, sp_name) * diss_frac)
+                setattr(D_mol, f"{sp_name}_diss_frac", diss_frac)
+
+        _compute_D_mol_for_phi(self.mp.phi)
+        self.mp._recompute_D_mol = _compute_D_mol_for_phi
 
         # Bioturbation & Bio-irrigation profiles
         bi_atten = getattr(self.mp, "BI_attenuation", self.mp.BI_depth)
@@ -2476,6 +2565,52 @@ class DiageneticModel:
             D_mol.D_bio = compute_exponential_db(z, self.mp.BT0, bt_atten)
         else:
             D_mol.D_bio = compute_sigmoidal_db(z, self.mp.BT0, self.mp.BT_depth, self.mp.BT_attenuation)
+
+        if getattr(self.mp, "compaction_mode", "steady") == "age_coupled":
+            from mantis.diff_lib import (
+                compute_compaction_velocities,
+                compute_sediment_age,
+                solve_steady_age_porosity,
+            )
+
+            w_0 = float(self.mp.w)
+            phi_top_cfg = float(getattr(self.mp, "_phi_top", float(self.mp.phi.value[0])))
+            phi_bot_cfg = float(getattr(self.mp, "_phi_bottom", float(self.mp.phi.value[-1])))
+            adv_0 = float(getattr(self.mp, "advection", 0.0))
+            tau_cfg = getattr(self.mp, "_phi_compaction_timescale", None)
+            if tau_cfg is not None:
+                tau_comp_sec = float(tau_cfg)
+            else:
+                sec_per_yr = 365.25 * 86400.0
+                zd_m = float(getattr(self.mp, "_phi_z_decay", 0.02))
+                if w_0 > 1e-30:
+                    _, w_solid_0 = compute_compaction_velocities(w_0, adv_0, self.mp.phi.value)
+                    age_yr_0 = compute_sediment_age(
+                        z,
+                        w_solid_0 * sec_per_yr,
+                        phi=self.mp.phi.value,
+                        Db=D_mol.D_bio * sec_per_yr,
+                    )
+                    tau_comp_sec = max(float(np.interp(zd_m, z, age_yr_0 * sec_per_yr)), zd_m / w_0 * 0.1)
+                else:
+                    tau_comp_sec = 100.0 * sec_per_yr
+
+            age_0, phi_0 = solve_steady_age_porosity(
+                z,
+                mesh.cellVolumes,
+                w_0,
+                phi_top_cfg,
+                phi_bot_cfg,
+                tau_comp_sec,
+                Db=D_mol.D_bio,
+                advection=adv_0,
+            )
+            self.mp.phi.setValue(phi_0)
+            self.mp.sediment_age = age_0
+            self.mp._tau_comp_sec = tau_comp_sec
+            self.mp._phi_top = phi_top_cfg
+            self.mp._phi_bottom = phi_bot_cfg
+            _compute_D_mol_for_phi(phi_0)
 
         # 9. Register boundary values on mp
         self.mp.bc_map = bc_map
@@ -2603,6 +2738,30 @@ class DiageneticModel:
         evaluate_mixed_phase_fractions(c, self.mp, update_mp=True)
 
         check_peclet_numbers(mesh, self.mp, D_mol, species_transport, bc_map)
+
+        self.mp._iso_stds = iso_stds
+        if getattr(self.mp, "server_mode", False):
+            from mantis.server import parse_server_returns, parse_server_waits_for
+
+            if not getattr(self.mp, "server_socket", None):
+                env_sock = os.environ.get("MANTIS_SERVER_SOCKET")
+                if env_sock:
+                    self.mp.server_socket = env_sock
+                else:
+                    exp_name = str(getattr(self.mp, "experiment", "mantis")).replace("/", "_")
+                    self.mp.server_socket = f"/tmp/mantis_{exp_name}.sock"
+
+            self.mp._server_input_specs = parse_server_waits_for(
+                getattr(self.mp, "server_waits_for", []),
+                species_transport=species_transport,
+                bc_map=bc_map,
+                species_defs=species_defs,
+                iso_stds=iso_stds,
+            )
+            self.mp._server_return_specs = parse_server_returns(
+                getattr(self.mp, "server_returns", None),
+                species_transport=species_transport,
+            )
 
         self._c = c
         self._k = k
