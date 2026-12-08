@@ -40,6 +40,7 @@ from mantis.plot_data_new import (
     solid_species,
 )
 from mantis.report_generator import generate_simulation_report
+from mantis.server import MantisClient
 
 install_excepthook()
 
@@ -50,6 +51,7 @@ sys.modules.setdefault("plot_data_new", _plot_data_new)
 __all__ = [
     "DiageneticModel",
     "DiageneticModelResult",
+    "MantisClient",
     "generate_simulation_report",
     "get_flux",
     "make_grid_from_sections",
