@@ -27,19 +27,22 @@ Eliminates decoupled Picard/Gauss-Seidel cross-species lag oscillations by
 solving all chemical species simultaneously with a fully coupled chemical Jacobian.
 """
 
+import copy
 import math
 import sys
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal, overload
 
 import numpy as np
 
 from .diff_lib import (
     ArrayProxy,
+    advance_age_coupled_porosity,
     build_species_resolved_flux_spec,
+    compute_compaction_face_fluxes,
     compute_compaction_velocities,
     data_container,
     evaluate_acid_base_speciation,
@@ -61,6 +64,7 @@ from .solvers_numba import (
     recommended_blas_threads,
     solve_dgbsv_banded,
 )
+from .species_parser import get_l_mass
 
 
 @dataclass
@@ -232,6 +236,7 @@ class AdaptiveDT:
         return self._dt
 
 
+@overload
 def build_native_1d_transport_stencil(
     z: np.ndarray,
     dx: np.ndarray,
@@ -244,7 +249,45 @@ def build_native_1d_transport_stencil(
     mp: Any | None = None,
     f_dis: Any | None = None,
     D_mol_cell: Any | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    return_flux_meta: Literal[False] = False,
+    F_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]: ...
+
+
+@overload
+def build_native_1d_transport_stencil(
+    z: np.ndarray,
+    dx: np.ndarray,
+    phi: Any,
+    D_cell: np.ndarray,
+    w: float | np.ndarray,
+    bc_props: dict[str, Any],
+    D_irr: np.ndarray | None = None,
+    solid_scheme: str = "powerlaw",
+    mp: Any | None = None,
+    f_dis: Any | None = None,
+    D_mol_cell: Any | None = None,
+    *,
+    return_flux_meta: Literal[True],
+    F_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]: ...
+
+
+def build_native_1d_transport_stencil(
+    z: np.ndarray,
+    dx: np.ndarray,
+    phi: Any,
+    D_cell: np.ndarray,
+    w: float | np.ndarray,
+    bc_props: dict[str, Any],
+    D_irr: np.ndarray | None = None,
+    solid_scheme: str = "powerlaw",
+    mp: Any | None = None,
+    f_dis: Any | None = None,
+    D_mol_cell: Any | None = None,
+    return_flux_meta: bool = False,
+    F_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Constructs the exact 1D tridiagonal finite-volume transport stencil in pure NumPy.
 
     Returns
@@ -284,7 +327,10 @@ def build_native_1d_transport_stencil(
     w_arr = np.asarray(w, dtype=np.float64)
     if w_arr.ndim == 0:
         w_arr = np.full(N, float(w_arr), dtype=np.float64)
-    F_face = (eff_phi_arr[:-1] * w_arr[:-1] + eff_phi_arr[1:] * w_arr[1:]) / 2.0
+    if F_faces is not None:
+        F_face = np.asarray(F_faces[1:-1], dtype=np.float64)
+    else:
+        F_face = (eff_phi_arr[:-1] * w_arr[:-1] + eff_phi_arr[1:] * w_arr[1:]) / 2.0
     if solid_scheme == "upwind" and not is_dissolved:
         a_E = diff_cond + np.maximum(F_face, 0.0)
         a_W = diff_cond + np.maximum(-F_face, 0.0)
@@ -312,6 +358,11 @@ def build_native_1d_transport_stencil(
     d_top = z[0]
     phi_top = eff_phi_arr[0]
     d_cell_0 = max(float(D_cell_arr[0]), 1e-30)
+
+    top_diag = 0.0
+    b_top_rhs = 0.0
+    a_in_diag = 0.0
+    a_in_rhs = 0.0
 
     if bc_type in ("Dirichlet", "dissolved"):
         if is_dissolved:
@@ -352,50 +403,91 @@ def build_native_1d_transport_stencil(
         else:
             D_top = (phi_top * d_cell_0) / d_top
 
-        F_top = phi_top * w_arr[0]
+        F_top = float(F_faces[0]) if F_faces is not None else float(phi_top * w_arr[0])
         Pe_top = F_top / np.maximum(D_top, 1e-30)
         A_top = np.maximum(0.0, (1.0 - 0.1 * np.abs(Pe_top))**5)
-        a_in_diag = D_top * A_top + np.maximum(-F_top, 0.0)
-        a_in_rhs = D_top * A_top + np.maximum(F_top, 0.0)
+        a_in_diag = float(D_top * A_top + np.maximum(-F_top, 0.0))
+        a_in_rhs = float(D_top * A_top + np.maximum(F_top, 0.0))
         ab[1, 0] += a_in_diag
-        b_transport[0] += a_in_rhs * top_val
+        b_top_rhs = float(a_in_rhs * top_val)
+        b_transport[0] += b_top_rhs
+        top_diag = a_in_diag
     elif bc_type in ("Robin", "particulate"):
-        b_transport[0] += top_val
+        b_top_rhs = float(top_val)
+        b_transport[0] += b_top_rhs
     elif bc_type == "Neumann":
         # Gradient dC/dz = top_val. Diffusive inflow flux = -eff_phi * D * dC/dz
-        b_transport[0] -= phi_top * d_cell_0 * top_val
+        b_top_rhs = -float(phi_top * d_cell_0 * top_val)
+        b_transport[0] += b_top_rhs
 
     # Right boundary (z=L):
     bot_type = bc_props.get("bot_type", "Neumann")
     bot_val = float(bc_props.get("bot", 0.0))
+    bot_diag = 0.0
+    b_bot_rhs = 0.0
+    a_out_diag = 0.0
+    a_out_rhs = 0.0
 
     if bot_type == "Neumann":
         # Outflow advection carries mass out
-        ab[1, -1] += eff_phi_arr[-1] * w_arr[-1]
+        bot_diag = float(F_faces[-1]) if F_faces is not None else float(eff_phi_arr[-1] * w_arr[-1])
+        ab[1, -1] += bot_diag
         if bot_val != 0.0:
-            b_transport[-1] -= eff_phi_arr[-1] * float(D_cell_arr[-1]) * bot_val
+            b_bot_rhs = -float(eff_phi_arr[-1] * float(D_cell_arr[-1]) * bot_val)
+            b_transport[-1] += b_bot_rhs
     elif bot_type == "Dirichlet":
         d_bot = (z[-1] - z[-2]) / 2.0
         phi_bot = eff_phi_arr[-1]
         d_cell_L = max(float(D_cell_arr[-1]), 1e-30)
         D_bot = (phi_bot * d_cell_L) / d_bot
-        F_bot = phi_bot * w_arr[-1]
+        F_bot = float(F_faces[-1]) if F_faces is not None else float(phi_bot * w_arr[-1])
         Pe_bot = F_bot / np.maximum(D_bot, 1e-30)
         A_bot = np.maximum(0.0, (1.0 - 0.1 * np.abs(Pe_bot))**5)
-        a_out_diag = D_bot * A_bot + np.maximum(F_bot, 0.0)
-        a_out_rhs = D_bot * A_bot + np.maximum(-F_bot, 0.0)
+        a_out_diag = float(D_bot * A_bot + np.maximum(F_bot, 0.0))
+        a_out_rhs = float(D_bot * A_bot + np.maximum(-F_bot, 0.0))
         ab[1, -1] += a_out_diag
-        b_transport[-1] += a_out_rhs * bot_val
+        b_bot_rhs = float(a_out_rhs * bot_val)
+        b_transport[-1] += b_bot_rhs
+        bot_diag = a_out_diag
 
     # Bio-irrigation (non-local exchange for dissolved and mixed species)
+    irr_phi_dx: np.ndarray | None = None
+    irr_f_dis: float | np.ndarray | None = None
+    irr_f0 = 1.0
     if (is_dissolved or sp_phase == "mixed") and D_irr is not None:
-        irr_arr = np.asarray(D_irr)
+        irr_arr = np.asarray(D_irr, dtype=np.float64)
         if np.any(irr_arr > 0):
             phi_pw = np.asarray(phi.value if hasattr(phi, "value") else phi, dtype=np.float64)
-            f_dis_arr = np.asarray(f_dis, dtype=np.float64) if (sp_phase == "mixed" and f_dis is not None) else 1.0
-            irr_coeff = phi_pw * irr_arr * f_dis_arr * dx
+            f_dis_arr: float | np.ndarray = (
+                np.asarray(f_dis, dtype=np.float64)
+                if (sp_phase == "mixed" and f_dis is not None)
+                else 1.0
+            )
+            irr_phi_dx = phi_pw * irr_arr * dx
+            irr_coeff = irr_phi_dx * f_dis_arr
             ab[1, :] += irr_coeff
-            b_transport += phi_pw * irr_arr * dx * top_val
+            b_transport += irr_phi_dx * top_val
+            irr_f_dis = f_dis_arr
+
+    if return_flux_meta:
+        flux_meta: dict[str, Any] = {
+            "top_type": bc_type,
+            "top_val": top_val,
+            "top_diag": top_diag,
+            "a_in_diag": a_in_diag,
+            "a_in_rhs": a_in_rhs,
+            "b_top_rhs": b_top_rhs,
+            "bot_type": bot_type,
+            "bot_val": bot_val,
+            "bot_diag": bot_diag,
+            "a_out_diag": a_out_diag,
+            "a_out_rhs": a_out_rhs,
+            "b_bot_rhs": b_bot_rhs,
+            "irr_phi_dx": irr_phi_dx,
+            "irr_f_dis": irr_f_dis,
+            "irr_f0": irr_f0,
+        }
+        return ab, b_transport, flux_meta
 
     return ab, b_transport
 
@@ -415,11 +507,16 @@ def _phase_face_weights(
     w_arr: np.ndarray,
     d_centers: np.ndarray,
     scheme: str = "powerlaw",
+    F_face_override: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute Patankar power-law (or upwind) finite-volume face conductances (aE, aW)."""
     eff_phi_face = 0.5 * (eff_phi_arr[:-1] + eff_phi_arr[1:])
     G = (eff_phi_face * _harmonic_face_mean(D_arr)) / d_centers
-    F = 0.5 * (eff_phi_arr[:-1] * w_arr[:-1] + eff_phi_arr[1:] * w_arr[1:])
+    F = (
+        np.asarray(F_face_override, dtype=np.float64)
+        if F_face_override is not None
+        else 0.5 * (eff_phi_arr[:-1] * w_arr[:-1] + eff_phi_arr[1:] * w_arr[1:])
+    )
     if scheme == "upwind":
         aE = G + np.maximum(F, 0.0)
         aW = G + np.maximum(-F, 0.0)
@@ -439,6 +536,7 @@ def _phase_boundary_weights(
     delta_dbl: float = 0.0,
     is_outflow_right: bool = False,
     D_mol_b: float | None = None,
+    F_override: float | None = None,
 ) -> tuple[float, float]:
     """Compute boundary face weights (diag_weight, rhs_weight) for a single mobile phase."""
     if delta_dbl > 0.0 and D_b > 1e-30:
@@ -447,12 +545,53 @@ def _phase_boundary_weights(
         D_cond = 1.0 / (dz_b / (phi_b * D_b) + delta_dbl / (d_free_base * theta2))
     else:
         D_cond = (phi_b * D_b) / dz_b
-    F_b = phi_b * w_b
+    F_b = float(F_override) if F_override is not None else phi_b * w_b
     Pe_b = F_b / max(D_cond, 1e-30)
     A_b = max(0.0, (1.0 - 0.1 * abs(Pe_b)) ** 5)
     if is_outflow_right:
         return D_cond * A_b + max(F_b, 0.0), D_cond * A_b + max(-F_b, 0.0)
     return D_cond * A_b + max(-F_b, 0.0), D_cond * A_b + max(F_b, 0.0)
+
+
+@overload
+def build_two_phase_mixed_stencil(
+    z: np.ndarray,
+    dx: np.ndarray,
+    phi: Any,
+    D_mol_raw: Any,
+    D_bio: Any,
+    w_pw: Any,
+    w_solid: Any,
+    f_dis: Any,
+    bc_props: dict[str, Any],
+    D_irr: np.ndarray | None = None,
+    solid_scheme: str = "powerlaw",
+    mp: Any | None = None,
+    return_flux_meta: Literal[False] = False,
+    F_pw_faces: np.ndarray | None = None,
+    F_solid_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]: ...
+
+
+@overload
+def build_two_phase_mixed_stencil(
+    z: np.ndarray,
+    dx: np.ndarray,
+    phi: Any,
+    D_mol_raw: Any,
+    D_bio: Any,
+    w_pw: Any,
+    w_solid: Any,
+    f_dis: Any,
+    bc_props: dict[str, Any],
+    D_irr: np.ndarray | None = None,
+    solid_scheme: str = "powerlaw",
+    mp: Any | None = None,
+    *,
+    return_flux_meta: Literal[True],
+    F_pw_faces: np.ndarray | None = None,
+    F_solid_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, dict[str, Any]]: ...
 
 
 def build_two_phase_mixed_stencil(
@@ -468,7 +607,10 @@ def build_two_phase_mixed_stencil(
     D_irr: np.ndarray | None = None,
     solid_scheme: str = "powerlaw",
     mp: Any | None = None,
-) -> tuple[np.ndarray, np.ndarray]:
+    return_flux_meta: bool = False,
+    F_pw_faces: np.ndarray | None = None,
+    F_solid_faces: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, Any]]:
     """Construct conservative two-phase 1D finite-volume stencil for mixed species.
 
     Partitions fluxes physically by phase (dissolved fraction ``f_dis`` moves with
@@ -504,9 +646,23 @@ def build_two_phase_mixed_stencil(
     w_sol_arr = _to_arr(w_solid)
 
     d_centers = z[1:] - z[:-1]
-    aE_liq, aW_liq = _phase_face_weights(eff_phi_arr, D_liq_arr, w_pw_arr, d_centers, scheme="powerlaw")
+    aE_liq, aW_liq = _phase_face_weights(
+        eff_phi_arr,
+        D_liq_arr,
+        w_pw_arr,
+        d_centers,
+        scheme="powerlaw",
+        F_face_override=(F_pw_faces[1:-1] if F_pw_faces is not None else None),
+    )
     sorb_scheme = "upwind" if (solid_scheme == "upwind" and not is_dissolved) else "powerlaw"
-    aE_sorb, aW_sorb = _phase_face_weights(eff_phi_arr, D_bio_arr, w_sol_arr, d_centers, scheme=sorb_scheme)
+    aE_sorb, aW_sorb = _phase_face_weights(
+        eff_phi_arr,
+        D_bio_arr,
+        w_sol_arr,
+        d_centers,
+        scheme=sorb_scheme,
+        F_face_override=(F_solid_faces[1:-1] if F_solid_faces is not None else None),
+    )
 
     # Combined conservative face coefficients acting on total cell concentrations
     a_E = aE_liq * f_arr[:-1] + aE_sorb * f_sorb[:-1]
@@ -524,6 +680,11 @@ def build_two_phase_mixed_stencil(
     top_val = float(bc_props.get("top", 0.0))
     d_top = z[0]
     phi_top = eff_phi_arr[0]
+    top_diag = 0.0
+    b_top_rhs = 0.0
+    a_in_diag = 0.0
+    a_in_rhs = 0.0
+
     if bc_type in ("Dirichlet", "dissolved"):
         delta_val = (
             float(
@@ -547,26 +708,46 @@ def build_two_phase_mixed_stencil(
             d_top,
             delta_dbl=delta_val,
             D_mol_b=float(D_mol_arr[0]),
+            F_override=(float(F_pw_faces[0]) if F_pw_faces is not None else None),
         )
         # Solid/sorbed particles cannot diffuse across the SWI into overlying bottom water via D_bio;
         # retain advective burial inflow (w_sol) while setting top solid diffusive conductance to 0.
         d_in_s, r_in_s = _phase_boundary_weights(
-            phi_top, 0.0, float(w_sol_arr[0]), d_top
+            phi_top,
+            0.0,
+            float(w_sol_arr[0]),
+            d_top,
+            F_override=(float(F_solid_faces[0]) if F_solid_faces is not None else None),
         )
-        ab[1, 0] += d_in_l * f_arr[0] + d_in_s * f_sorb[0]
-        b_transport[0] += (r_in_l * f_arr[0] + r_in_s * f_sorb[0]) * top_val
+        a_in_diag = float(d_in_l * f_arr[0] + d_in_s * f_sorb[0])
+        a_in_rhs = float(r_in_l * f_arr[0] + r_in_s * f_sorb[0])
+        ab[1, 0] += a_in_diag
+        b_top_rhs = float(a_in_rhs * top_val)
+        b_transport[0] += b_top_rhs
+        top_diag = a_in_diag
     elif bc_type in ("Robin", "particulate"):
-        b_transport[0] += top_val
+        b_top_rhs = float(top_val)
+        b_transport[0] += b_top_rhs
     elif bc_type == "Neumann":
-        b_transport[0] -= phi_top * (f_arr[0] * D_liq_arr[0] + f_sorb[0] * D_bio_arr[0]) * top_val
+        b_top_rhs = -float(phi_top * (f_arr[0] * D_liq_arr[0] + f_sorb[0] * D_bio_arr[0]) * top_val)
+        b_transport[0] += b_top_rhs
 
     # Right boundary (z = L)
     bot_type = bc_props.get("bot_type", "Neumann")
     bot_val = float(bc_props.get("bot", 0.0))
+    bot_diag = 0.0
+    b_bot_rhs = 0.0
+    a_out_diag = 0.0
+    a_out_rhs = 0.0
+
     if bot_type == "Neumann":
-        ab[1, -1] += eff_phi_arr[-1] * (f_arr[-1] * w_pw_arr[-1] + f_sorb[-1] * w_sol_arr[-1])
+        f_bot_l = float(F_pw_faces[-1]) if F_pw_faces is not None else float(eff_phi_arr[-1] * w_pw_arr[-1])
+        f_bot_s = float(F_solid_faces[-1]) if F_solid_faces is not None else float(eff_phi_arr[-1] * w_sol_arr[-1])
+        bot_diag = float(f_arr[-1] * f_bot_l + f_sorb[-1] * f_bot_s)
+        ab[1, -1] += bot_diag
         if bot_val != 0.0:
-            b_transport[-1] -= eff_phi_arr[-1] * (f_arr[-1] * D_liq_arr[-1] + f_sorb[-1] * D_bio_arr[-1]) * bot_val
+            b_bot_rhs = -float(eff_phi_arr[-1] * (f_arr[-1] * D_liq_arr[-1] + f_sorb[-1] * D_bio_arr[-1]) * bot_val)
+            b_transport[-1] += b_bot_rhs
     elif bot_type == "Dirichlet":
         d_bot = (z[-1] - z[-2]) / 2.0
         phi_bot = eff_phi_arr[-1]
@@ -577,20 +758,55 @@ def build_two_phase_mixed_stencil(
             d_bot,
             is_outflow_right=True,
             D_mol_b=float(D_mol_arr[-1]),
+            F_override=(float(F_pw_faces[-1]) if F_pw_faces is not None else None),
         )
         d_out_s, r_out_s = _phase_boundary_weights(
-            phi_bot, float(D_bio_arr[-1]), float(w_sol_arr[-1]), d_bot, is_outflow_right=True
+            phi_bot,
+            float(D_bio_arr[-1]),
+            float(w_sol_arr[-1]),
+            d_bot,
+            is_outflow_right=True,
+            F_override=(float(F_solid_faces[-1]) if F_solid_faces is not None else None),
         )
-        ab[1, -1] += d_out_l * f_arr[-1] + d_out_s * f_sorb[-1]
-        b_transport[-1] += (r_out_l * f_arr[-1] + r_out_s * f_sorb[-1]) * bot_val
+        a_out_diag = float(d_out_l * f_arr[-1] + d_out_s * f_sorb[-1])
+        a_out_rhs = float(r_out_l * f_arr[-1] + r_out_s * f_sorb[-1])
+        ab[1, -1] += a_out_diag
+        b_bot_rhs = float(a_out_rhs * bot_val)
+        b_transport[-1] += b_bot_rhs
+        bot_diag = a_out_diag
 
     # Bio-irrigation (porewater exchange)
+    irr_phi_dx: np.ndarray | None = None
+    irr_f_dis: np.ndarray | None = None
+    irr_f0 = float(f_arr[0])
     if D_irr is not None:
         irr_arr = np.asarray(D_irr, dtype=np.float64)
         if np.any(irr_arr > 0):
             phi_pw = _to_arr(phi)
-            ab[1, :] += phi_pw * irr_arr * f_arr * dx
-            b_transport += phi_pw * irr_arr * f_arr[0] * dx * top_val
+            irr_phi_dx = phi_pw * irr_arr * dx
+            ab[1, :] += irr_phi_dx * f_arr
+            b_transport += irr_phi_dx * irr_f0 * top_val
+            irr_f_dis = f_arr
+
+    if return_flux_meta:
+        flux_meta: dict[str, Any] = {
+            "top_type": bc_type,
+            "top_val": top_val,
+            "top_diag": top_diag,
+            "a_in_diag": a_in_diag,
+            "a_in_rhs": a_in_rhs,
+            "b_top_rhs": b_top_rhs,
+            "bot_type": bot_type,
+            "bot_val": bot_val,
+            "bot_diag": bot_diag,
+            "a_out_diag": a_out_diag,
+            "a_out_rhs": a_out_rhs,
+            "b_bot_rhs": b_bot_rhs,
+            "irr_phi_dx": irr_phi_dx,
+            "irr_f_dis": irr_f_dis,
+            "irr_f0": irr_f0,
+        }
+        return ab, b_transport, flux_meta
 
     return ab, b_transport
 
@@ -721,6 +937,9 @@ class MonolithicNewtonSystem:
         self.C = np.zeros((N, S), dtype=np.float64)
         self.b_transport = np.zeros((N, S), dtype=np.float64)
         self.eff_phi_vol = np.zeros((N, S), dtype=np.float64)
+        self.eff_phi_vol_old = np.zeros((N, S), dtype=np.float64)
+        self._F_pw_faces: np.ndarray | None = None
+        self._F_solid_faces: np.ndarray | None = None
 
         phi_val = np.asarray(mp.phi.value if hasattr(mp.phi, "value") else mp.phi)
         solid_scheme = getattr(mp, "solid_convection_term", "powerlaw")
@@ -736,14 +955,21 @@ class MonolithicNewtonSystem:
         if not isinstance(speciation_defs, dict):
             speciation_defs = {}
 
+        self.bc_map = bc_map if bc_map is not None else {}
+        self.D_mol = D_mol
+        self._species_defs = species_defs
+        self._speciation_defs = speciation_defs
+        self._species_index_map: dict[str, int] = {
+            name: idx for idx, name in enumerate(self.species_names)
+        }
+        self._boundary_flux_meta: list[dict[str, Any]] = [{} for _ in range(S)]
+
         newton_atol_base = float(getattr(mp, "newton_atol", 1e-6))
         species_atol_map = getattr(mp, "species_atol", {})
         self.atol_vec = np.full(S, newton_atol_base, dtype=np.float64)
 
         for s_idx, s_obj in enumerate(species_struct):
             name = s_obj["name"]
-            props = bc_map.get(name, {}) if bc_map is not None else {}
-
             if name in species_atol_map:
                 self.atol_vec[s_idx] = float(species_atol_map[name])
             elif "atol" in s_obj:
@@ -754,115 +980,9 @@ class MonolithicNewtonSystem:
                 if max_c > 1.0:
                     self.atol_vec[s_idx] = max(newton_atol_base, 1e-6 * max_c)
 
-            sp_phase = props.get("phase", "liquid")
-            basis = props.get("basis", None)
-            if basis in ("liquid", "porewater"):
-                is_diss = True
-            elif basis == "solid":
-                is_diss = False
-            else:
-                is_diss = (sp_phase == "liquid")
-            eff_phi_val = phi_val if is_diss else (1.0 - phi_val)
-            self.eff_phi_vol[:, s_idx] = eff_phi_val * self.vol
+            self._build_species_stencil(s_idx, mp=mp)
 
-            D_irr_val = (
-                getattr(D_mol, "D_irr", None)
-                if ((is_diss or sp_phase == "mixed") and D_mol is not None)
-                else None
-            )
-
-            # Effective diffusion coefficient & stencil construction
-            D_eff = s_obj.get("D_total", None)
-            w_val = getattr(mp, "w", 0.0)
-            if D_eff is None and sp_phase == "mixed":
-                D_mol_val = getattr(D_mol, name, 0.0) if D_mol is not None else 0.0
-                D_bio_val = getattr(D_mol, "D_bio", 0.0) if D_mol is not None else 0.0
-                f_dis = getattr(mp, f"{name}_dis_frac", getattr(mp, f"{name.lower()}_dis_frac", None))
-                if f_dis is None:
-                    f_dis = getattr(mp, "fe2_dis_frac", getattr(mp, f"{name}_dissolved", getattr(mp, "Fe2_diss", 1.0)))
-                f_dis = np.asarray(f_dis, dtype=np.float64)
-
-                d_diss_stored = getattr(D_mol, f"{name}_diss_frac", 1.0) if D_mol is not None else 1.0
-                d_stored_arr = np.asarray(d_diss_stored, dtype=np.float64)
-                if np.all(d_stored_arr == 1.0):
-                    D_mol_raw = D_mol_val
-                else:
-                    D_mol_raw = np.asarray(D_mol_val, dtype=np.float64) / np.maximum(d_stored_arr, 1e-30)
-
-                adv_val = float(getattr(mp, "advection", 0.0))
-                w_pw, w_solid_comp = compute_compaction_velocities(w_val, adv_val, phi_val)
-                w_solid: Any = w_solid_comp if not is_diss else w_val
-
-                ab, b_t = build_two_phase_mixed_stencil(
-                    z=self.z,
-                    dx=self.vol,
-                    phi=phi_val,
-                    D_mol_raw=D_mol_raw,
-                    D_bio=D_bio_val,
-                    w_pw=w_pw,
-                    w_solid=w_solid,
-                    f_dis=f_dis,
-                    bc_props=props,
-                    D_irr=D_irr_val,
-                    solid_scheme=solid_scheme,
-                    mp=mp,
-                )
-
-                is_dyn = (
-                    is_mixed_species_dynamic(name, species_defs, speciation_defs, mp)
-                    if (species_defs and name in species_defs)
-                    else False
-                )
-                self._mixed_transport_cfg[s_idx] = {
-                    "name": name,
-                    "D_mol_raw": D_mol_raw,
-                    "D_bio": D_bio_val,
-                    "w_pw": w_pw,
-                    "w_solid": w_solid,
-                    "bc_props": props,
-                    "D_irr": D_irr_val,
-                    "is_dynamic": is_dyn,
-                }
-            else:
-                bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
-                D_mol_val = getattr(D_mol, name, 0.0) if D_mol is not None else 0.0
-                if D_eff is None:
-                    D_bio_val = getattr(D_mol, "D_bio", 0.0) if D_mol is not None else 0.0
-                    if is_diss:
-                        D_eff = np.maximum(D_mol_val + (D_bio_val if bt_solutes else 0.0), 1e-20)
-                    else:
-                        D_eff = np.maximum(D_bio_val, 1e-20)
-                adv_val = float(getattr(mp, "advection", 0.0))
-                w_pw_comp, w_solid_comp = compute_compaction_velocities(w_val, adv_val, phi_val)
-                w_val = w_pw_comp if is_diss else w_solid_comp
-
-                ab, b_t = build_native_1d_transport_stencil(
-                    z=self.z,
-                    dx=self.vol,
-                    phi=phi_val,
-                    D_cell=D_eff,
-                    w=w_val,
-                    bc_props=props,
-                    D_irr=D_irr_val,
-                    solid_scheme=solid_scheme,
-                    mp=mp,
-                    f_dis=None,
-                    D_mol_cell=(
-                        D_mol_val
-                        if (is_diss and D_mol is not None and hasattr(D_mol, name))
-                        else None
-                    ),
-                )
-
-            # ab has shape (3, N):
-            # row 0: superdiagonal (ab[0, i+1] couples to cell i+1)
-            # row 1: main diagonal (ab[1, i] couples to cell i)
-            # row 2: subdiagonal (ab[2, i-1] couples to cell i-1)
-            self.B_trans[:, s_idx] = ab[1, :]
-            if N > 1:
-                self.C[:-1, s_idx] = ab[0, 1:]
-                self.A[1:, s_idx] = ab[2, :-1]
-            self.b_transport[:, s_idx] = b_t
+        self.eff_phi_vol_old[:] = self.eff_phi_vol
 
         self.dynamic_mixed_indices: list[int] = sorted(
             [idx for idx, cfg in self._mixed_transport_cfg.items() if cfg["is_dynamic"]],
@@ -885,8 +1005,6 @@ class MonolithicNewtonSystem:
         self.u_old = np.zeros((N, S), dtype=np.float64)
         self.J_chem = np.zeros((N, S, S), dtype=np.float64)
 
-        self.bc_map = bc_map if bc_map is not None else {}
-        self.D_mol = D_mol
         self._init_species_resolved_diffusion(mp, species_defs, speciation_defs)
 
         self.scale_vec = np.ones(S, dtype=np.float64)
@@ -896,6 +1014,132 @@ class MonolithicNewtonSystem:
             bc_c = abs(b0 / B0) if B0 != 0 else 0.0
             self.scale_vec[s_idx] = max(bc_c, 1.0)
 
+    def _build_species_stencil(self, s_idx: int, mp: Any | None = None) -> None:
+        """Build or rebuild the 1D transport stencil and boundary flux metadata for species ``s_idx``."""
+        mp_eval = self.mp if mp is None else mp
+        N = self.num_cells
+        s_obj = self.species_struct[s_idx]
+        name = s_obj["name"]
+        props = self.bc_map.get(name, {})
+        phi_val = self.phi_val
+        D_mol = self.D_mol
+        solid_scheme = self.solid_scheme
+
+        sp_phase = props.get("phase", "liquid")
+        basis = props.get("basis", None)
+        if basis in ("liquid", "porewater"):
+            is_diss = True
+        elif basis == "solid":
+            is_diss = False
+        else:
+            is_diss = (sp_phase == "liquid")
+        eff_phi_val = phi_val if is_diss else (1.0 - phi_val)
+        self.eff_phi_vol[:, s_idx] = eff_phi_val * self.vol
+
+        D_irr_val = (
+            getattr(D_mol, "D_irr", None)
+            if ((is_diss or sp_phase == "mixed") and D_mol is not None)
+            else None
+        )
+
+        D_eff = s_obj.get("D_total", None)
+        w_val = getattr(mp_eval, "w", 0.0)
+        if D_eff is None and sp_phase == "mixed":
+            D_mol_val = getattr(D_mol, name, 0.0) if D_mol is not None else 0.0
+            D_bio_val = getattr(D_mol, "D_bio", 0.0) if D_mol is not None else 0.0
+            f_dis = getattr(mp_eval, f"{name}_dis_frac", getattr(mp_eval, f"{name.lower()}_dis_frac", None))
+            if f_dis is None:
+                f_dis = getattr(mp_eval, "fe2_dis_frac", getattr(mp_eval, f"{name}_dissolved", getattr(mp_eval, "Fe2_diss", 1.0)))
+            f_dis = np.asarray(f_dis, dtype=np.float64)
+
+            d_diss_stored = getattr(D_mol, f"{name}_diss_frac", 1.0) if D_mol is not None else 1.0
+            d_stored_arr = np.asarray(d_diss_stored, dtype=np.float64)
+            if np.all(d_stored_arr == 1.0):
+                D_mol_raw = D_mol_val
+            else:
+                D_mol_raw = np.asarray(D_mol_val, dtype=np.float64) / np.maximum(d_stored_arr, 1e-30)
+
+            adv_val = float(getattr(mp_eval, "advection", 0.0))
+            w_pw, w_solid_comp = compute_compaction_velocities(w_val, adv_val, phi_val)
+            w_solid: Any = w_solid_comp if not is_diss else w_val
+
+            f_pw_use = self._F_pw_faces if is_diss else None
+            f_sol_use = self._F_solid_faces if not is_diss else None
+            ab, b_t, flux_meta = build_two_phase_mixed_stencil(
+                z=self.z,
+                dx=self.vol,
+                phi=phi_val,
+                D_mol_raw=D_mol_raw,
+                D_bio=D_bio_val,
+                w_pw=w_pw,
+                w_solid=w_solid,
+                f_dis=f_dis,
+                bc_props=props,
+                D_irr=D_irr_val,
+                solid_scheme=solid_scheme,
+                mp=mp_eval,
+                return_flux_meta=True,
+                F_pw_faces=f_pw_use,
+                F_solid_faces=f_sol_use,
+            )
+
+            is_dyn = (
+                is_mixed_species_dynamic(name, self._species_defs, self._speciation_defs, mp_eval)
+                if (self._species_defs and name in self._species_defs)
+                else False
+            )
+            self._mixed_transport_cfg[s_idx] = {
+                "name": name,
+                "D_mol_raw": D_mol_raw,
+                "D_bio": D_bio_val,
+                "w_pw": w_pw,
+                "w_solid": w_solid,
+                "bc_props": props,
+                "D_irr": D_irr_val,
+                "is_dynamic": is_dyn,
+                "F_pw_faces": f_pw_use,
+                "F_solid_faces": f_sol_use,
+            }
+        else:
+            bt_solutes = bool(getattr(mp_eval, "BT_solutes", True)) if mp_eval is not None else True
+            D_mol_val = getattr(D_mol, name, 0.0) if D_mol is not None else 0.0
+            if D_eff is None:
+                D_bio_val = getattr(D_mol, "D_bio", 0.0) if D_mol is not None else 0.0
+                if is_diss:
+                    D_eff = np.maximum(D_mol_val + (D_bio_val if bt_solutes else 0.0), 1e-20)
+                else:
+                    D_eff = np.maximum(D_bio_val, 1e-20)
+            adv_val = float(getattr(mp_eval, "advection", 0.0))
+            w_pw_comp, w_solid_comp = compute_compaction_velocities(w_val, adv_val, phi_val)
+            w_val = w_pw_comp if is_diss else w_solid_comp
+
+            ab, b_t, flux_meta = build_native_1d_transport_stencil(
+                z=self.z,
+                dx=self.vol,
+                phi=phi_val,
+                D_cell=D_eff,
+                w=w_val,
+                bc_props=props,
+                D_irr=D_irr_val,
+                solid_scheme=solid_scheme,
+                mp=mp_eval,
+                f_dis=None,
+                D_mol_cell=(
+                    D_mol_val
+                    if (is_diss and D_mol is not None and hasattr(D_mol, name))
+                    else None
+                ),
+                return_flux_meta=True,
+                F_faces=(self._F_pw_faces if is_diss else self._F_solid_faces),
+            )
+
+        self.B_trans[:, s_idx] = ab[1, :]
+        if N > 1:
+            self.C[:-1, s_idx] = ab[0, 1:]
+            self.A[1:, s_idx] = ab[2, :-1]
+        self.b_transport[:, s_idx] = b_t
+        self._boundary_flux_meta[s_idx] = flux_meta
+
     def _compute_dissolved_diff_conductances(
         self,
         D_mol_arr: np.ndarray,
@@ -903,6 +1147,7 @@ class MonolithicNewtonSystem:
         w_pw_arr: np.ndarray,
         bc_props: dict[str, Any],
         mp: Any,
+        F_pw_faces: np.ndarray | None = None,
     ) -> tuple[np.ndarray, float, float]:
         """Return diffusive face conductances ``(G_int, G_top, G_bot)`` matching Patankar stencils."""
         N = self.num_cells
@@ -918,8 +1163,14 @@ class MonolithicNewtonSystem:
         G_int = np.zeros(max(N - 1, 0), dtype=np.float64)
         if N > 1:
             d_centers = self.z[1:] - self.z[:-1]
-            aE, _ = _phase_face_weights(phi_arr, D_eff, w_pw_arr, d_centers, scheme="powerlaw")
-            F_int = 0.5 * (phi_arr[:-1] * w_pw_arr[:-1] + phi_arr[1:] * w_pw_arr[1:])
+            F_int = (
+                np.asarray(F_pw_faces[1:-1], dtype=np.float64)
+                if F_pw_faces is not None
+                else 0.5 * (phi_arr[:-1] * w_pw_arr[:-1] + phi_arr[1:] * w_pw_arr[1:])
+            )
+            aE, _ = _phase_face_weights(
+                phi_arr, D_eff, w_pw_arr, d_centers, scheme="powerlaw", F_face_override=F_int
+            )
             G_int = aE - np.maximum(F_int, 0.0)
 
         G_top = 0.0
@@ -936,6 +1187,7 @@ class MonolithicNewtonSystem:
                     ),
                 )
             )
+            F_top_use = float(F_pw_faces[0]) if F_pw_faces is not None else phi_top * float(w_pw_arr[0])
             d_in, _ = _phase_boundary_weights(
                 phi_top,
                 float(D_eff[0]),
@@ -944,42 +1196,38 @@ class MonolithicNewtonSystem:
                 delta_dbl=delta_val,
                 is_outflow_right=False,
                 D_mol_b=float(d_mol[0]),
+                F_override=F_top_use,
             )
-            G_top = d_in - max(-phi_top * float(w_pw_arr[0]), 0.0)
+            G_top = d_in - max(-F_top_use, 0.0)
 
         G_bot = 0.0
         if bc_props.get("bot_type", "Neumann") == "Dirichlet" and N > 1:
             phi_bot = float(phi_arr[-1])
             d_bot = float(self.z[-1] - self.z[-2]) / 2.0
+            F_bot_use = float(F_pw_faces[-1]) if F_pw_faces is not None else phi_bot * float(w_pw_arr[-1])
             d_out, _ = _phase_boundary_weights(
                 phi_bot,
                 float(D_eff[-1]),
                 float(w_pw_arr[-1]),
                 d_bot,
                 is_outflow_right=True,
+                F_override=F_bot_use,
             )
-            G_bot = d_out - max(phi_bot * float(w_pw_arr[-1]), 0.0)
+            G_bot = d_out - max(F_bot_use, 0.0)
 
         return G_int, float(G_top), float(G_bot)
 
-    def _init_species_resolved_diffusion(
-        self,
-        mp: Any,
-        species_defs: dict[str, Any],
-        speciation_defs: dict[str, Any],
-    ) -> None:
-        """Precompute differential diffusive conductances and boundary data for speciated pools."""
-        self.has_species_resolved_diffusion = False
+    def _refresh_species_resolved_conductances(self, mp: Any) -> bool:
+        """Compute or refresh differential diffusive conductances and boundary caches."""
         self._spec_res_cfg = build_species_resolved_flux_spec(
-            self.species_names, species_defs, speciation_defs, self.D_mol, mp
+            self.species_names, self._species_defs, self._speciation_defs, self.D_mol, mp
         )
         if self._spec_res_cfg is None:
-            return
+            return False
 
-        N, S = self.num_cells, self.num_species
-        self.has_species_resolved_diffusion = True
-        self._spec_primary_indices: list[int] = self._spec_res_cfg["spec_primary_indices"]
-        self._spec_components: list[dict[str, Any]] = []
+        N = self.num_cells
+        self._spec_primary_indices = self._spec_res_cfg["spec_primary_indices"]
+        self._spec_components = []
 
         bt_solutes = bool(getattr(mp, "BT_solutes", True)) if mp is not None else True
         D_bio_raw = getattr(self.D_mol, "D_bio", 0.0) if self.D_mol is not None else 0.0
@@ -1000,7 +1248,7 @@ class MonolithicNewtonSystem:
         for comp_name, comp_cfg in self._spec_res_cfg["components"].items():
             bc_props = self.bc_map.get(comp_name, {})
             G_int_ref, G_top_ref, G_bot_ref = self._compute_dissolved_diff_conductances(
-                comp_cfg["D_ref"], D_bio_eff, w_pw_arr, bc_props, mp
+                comp_cfg["D_ref"], D_bio_eff, w_pw_arr, bc_props, mp, F_pw_faces=self._F_pw_faces
             )
             has_top = bc_props.get("type", "Dirichlet") in ("Dirichlet", "dissolved")
             has_bot = bc_props.get("bot_type", "Neumann") == "Dirichlet"
@@ -1010,7 +1258,7 @@ class MonolithicNewtonSystem:
             term_entries = []
             for term in comp_cfg["terms"]:
                 G_int_sub, G_top_sub, G_bot_sub = self._compute_dissolved_diff_conductances(
-                    term["D_mol"], D_bio_eff, w_pw_arr, bc_props, mp
+                    term["D_mol"], D_bio_eff, w_pw_arr, bc_props, mp, F_pw_faces=self._F_pw_faces
                 )
                 dG_int = G_int_sub - G_int_ref
                 dG_top = G_top_sub - G_top_ref if has_top else 0.0
@@ -1036,10 +1284,8 @@ class MonolithicNewtonSystem:
                 })
 
         if not self._spec_components:
-            self.has_species_resolved_diffusion = False
-            return
+            return False
 
-        # Precompute fixed boundary speciation where all speciated primaries are Dirichlet
         self._top_non_dir_primaries = [
             idx for idx in self._spec_primary_indices
             if self.bc_map.get(self.species_names[idx], {}).get("type", "Dirichlet") not in ("Dirichlet", "dissolved")
@@ -1059,14 +1305,20 @@ class MonolithicNewtonSystem:
             else None
         )
 
-        # Allocate dense block-tridiagonal Jacobian buffers (bandwidth 2*S - 1)
-        bw = 2 * S - 1
-        self.A_full = np.zeros((N, S, S), dtype=np.float64)
-        self.B_full = np.zeros((N, S, S), dtype=np.float64)
-        self.C_full = np.zeros((N, S, S), dtype=np.float64)
-        self.ab_banded_full = np.zeros((3 * bw + 1, N * S), dtype=np.float64, order="F")
+        self._any_top_dir = any_top_dir
+        self._any_bot_dir = any_bot_dir
+        self._spec_comp_by_idx = {
+            comp["comp_idx"]: comp for comp in self._spec_components
+        }
+        self._spec_relevant_names = {
+            self.species_names[idx] for idx in self._spec_primary_indices
+        }
+        for comp in self._spec_components:
+            self._spec_relevant_names.add(comp["comp_name"])
+            if comp.get("iso_parent"):
+                self._spec_relevant_names.add(comp["iso_parent"])
 
-        self._unique_sub_keys: list[tuple[str, str | None, str, str | None]] = []
+        self._unique_sub_keys = []
         seen_keys: set[tuple[str, str | None, str, str | None]] = set()
         for comp in self._spec_components:
             iso_p = comp["iso_parent"]
@@ -1076,6 +1328,26 @@ class MonolithicNewtonSystem:
                 if key not in seen_keys:
                     seen_keys.add(key)
                     self._unique_sub_keys.append(key)
+        return True
+
+    def _init_species_resolved_diffusion(
+        self,
+        mp: Any,
+        species_defs: dict[str, Any],
+        speciation_defs: dict[str, Any],
+    ) -> None:
+        """Precompute differential diffusive conductances and boundary data for speciated pools."""
+        self.has_species_resolved_diffusion = self._refresh_species_resolved_conductances(mp)
+        if not self.has_species_resolved_diffusion:
+            return
+
+        N, S = self.num_cells, self.num_species
+        # Allocate dense block-tridiagonal Jacobian buffers (bandwidth 2*S - 1)
+        bw = 2 * S - 1
+        self.A_full = np.zeros((N, S, S), dtype=np.float64)
+        self.B_full = np.zeros((N, S, S), dtype=np.float64)
+        self.C_full = np.zeros((N, S, S), dtype=np.float64)
+        self.ab_banded_full = np.zeros((3 * bw + 1, N * S), dtype=np.float64, order="F")
 
     @staticmethod
     def _resolve_boundary_term_val(
@@ -1313,7 +1585,7 @@ class MonolithicNewtonSystem:
         for s_idx in self.dynamic_mixed_indices:
             cfg = self._mixed_transport_cfg[s_idx]
             f_dis = f_map.get(cfg["name"], 1.0)
-            ab, b_t = build_two_phase_mixed_stencil(
+            ab, b_t, flux_meta = build_two_phase_mixed_stencil(
                 z=self.z,
                 dx=self.vol,
                 phi=self.phi_val,
@@ -1326,12 +1598,145 @@ class MonolithicNewtonSystem:
                 D_irr=cfg["D_irr"],
                 solid_scheme=self.solid_scheme,
                 mp=mp_eval,
+                return_flux_meta=True,
+                F_pw_faces=cfg.get("F_pw_faces"),
+                F_solid_faces=cfg.get("F_solid_faces"),
             )
             self.B_trans[:, s_idx] = ab[1, :]
             if N > 1:
                 self.C[:-1, s_idx] = ab[0, 1:]
                 self.A[1:, s_idx] = ab[2, :-1]
             self.b_transport[:, s_idx] = b_t
+            self._boundary_flux_meta[s_idx] = flux_meta
+
+    def update_transport(
+        self,
+        mp: Any | None = None,
+        *,
+        w: float | np.ndarray | None = None,
+        phi: np.ndarray | None = None,
+        dphi_dt: np.ndarray | None = None,
+        recompute_D_mol: Callable[[np.ndarray], None] | None = None,
+    ) -> None:
+        """Rebuild all transport stencils for updated sedimentation rate ``w`` or porosity ``phi``."""
+        mp_eval = self.mp if mp is None else mp
+        if phi is not None:
+            phi_arr = np.asarray(phi, dtype=np.float64)
+            self.phi_val = phi_arr
+            if recompute_D_mol is not None:
+                recompute_D_mol(phi_arr)
+
+        w_use = getattr(mp_eval, "w", 0.0) if w is None else w
+        adv_val = float(getattr(mp_eval, "advection", 0.0))
+        if dphi_dt is not None:
+            F_pw_faces, F_solid_faces, _, _ = compute_compaction_face_fluxes(
+                w_use, adv_val, self.phi_val, dphi_dt=dphi_dt, dx=self.vol
+            )
+            self._F_pw_faces = F_pw_faces
+            self._F_solid_faces = F_solid_faces
+        else:
+            self._F_pw_faces = None
+            self._F_solid_faces = None
+
+        for s_idx in range(self.num_species):
+            self._build_species_stencil(s_idx, mp=mp_eval)
+            b0 = self.b_transport[0, s_idx]
+            B0 = self.B_trans[0, s_idx]
+            bc_c = abs(b0 / B0) if B0 != 0 else 0.0
+            self.scale_vec[s_idx] = max(self.scale_vec[s_idx], bc_c, 1.0)
+
+        if self.has_species_resolved_diffusion:
+            self._refresh_species_resolved_conductances(mp_eval)
+
+    def update_boundary_conditions(self, changed_species: Sequence[str], mp: Any | None = None) -> None:
+        """Rebuild transport stencils and boundary speciation caches for species with updated BCs."""
+        mp_eval = self.mp if mp is None else mp
+        for sp_name in changed_species:
+            s_idx = self._species_index_map.get(sp_name)
+            if s_idx is None:
+                continue
+            self._build_species_stencil(s_idx, mp=mp_eval)
+            b0 = self.b_transport[0, s_idx]
+            B0 = self.B_trans[0, s_idx]
+            bc_c = abs(b0 / B0) if B0 != 0 else 0.0
+            self.scale_vec[s_idx] = max(bc_c, 1.0)
+
+        if self.has_species_resolved_diffusion and any(
+            sp in self._spec_relevant_names for sp in changed_species
+        ):
+            self._c_top_sub_const = (
+                evaluate_boundary_speciation(self.bc_map, mp_eval, side="top")
+                if (self._any_top_dir and not self._top_non_dir_primaries)
+                else None
+            )
+            self._c_bot_sub_const = (
+                evaluate_boundary_speciation(self.bc_map, mp_eval, side="bot")
+                if (self._any_bot_dir and not self._bot_non_dir_primaries)
+                else None
+            )
+
+    def compute_boundary_flux(
+        self,
+        s_idx: int,
+        u_eval: np.ndarray,
+        side: str,
+        c_eval: Any | None = None,
+        mp_eval: Any | None = None,
+    ) -> float:
+        """Compute exact downward finite-volume flux (mol/(m^2*s)) at top (z=0) or bottom (z=L)."""
+        meta = self._boundary_flux_meta[s_idx]
+        u_col = u_eval[:, s_idx]
+        if side == "top":
+            flux = float(meta["b_top_rhs"] - meta["top_diag"] * u_col[0])
+            irr_phi_dx = meta.get("irr_phi_dx")
+            if irr_phi_dx is not None:
+                flux += float(
+                    np.sum(irr_phi_dx * (meta["irr_f0"] * meta["top_val"] - meta["irr_f_dis"] * u_col))
+                )
+        elif side in ("bot", "bottom"):
+            flux = float(meta["bot_diag"] * u_col[-1] - meta["b_bot_rhs"])
+        else:
+            raise ValueError(f"Invalid boundary side '{side}'; expected 'top' or 'bot'.")
+
+        if self.has_species_resolved_diffusion:
+            comp = self._spec_comp_by_idx.get(s_idx)
+            if comp is not None and c_eval is not None and mp_eval is not None:
+                for sp_i, sp_n in enumerate(self.species_names):
+                    c_eval[sp_n].value[:] = u_eval[:, sp_i]
+                evaluate_acid_base_speciation(c_eval, mp_eval)
+                top_dict, bot_dict = self._get_boundary_speciation_dicts(u_eval, mp_eval)
+                comp_name = comp["comp_name"]
+                iso_parent = comp["iso_parent"]
+                if side == "top" and comp["has_top_dir"] and top_dict is not None:
+                    for term in comp["terms"]:
+                        if term["dG_top"] == 0.0:
+                            continue
+                        c_sub = resolve_speciated_term_array(
+                            c_eval,
+                            term["sub_name"],
+                            iso_parent_comp=iso_parent,
+                            iso_comp_name=comp_name if iso_parent else None,
+                            iso_sub_name=term.get("iso_sub_name"),
+                        )
+                        if c_sub is not None:
+                            c_top = self._resolve_boundary_term_val(top_dict, term, comp_name, iso_parent)
+                            flux += float(term["alpha"] * term["dG_top"] * (c_top - c_sub[0]))
+                elif side in ("bot", "bottom") and comp["has_bot_dir"] and bot_dict is not None:
+                    for term in comp["terms"]:
+                        if term["dG_bot"] == 0.0:
+                            continue
+                        c_sub = resolve_speciated_term_array(
+                            c_eval,
+                            term["sub_name"],
+                            iso_parent_comp=iso_parent,
+                            iso_comp_name=comp_name if iso_parent else None,
+                            iso_sub_name=term.get("iso_sub_name"),
+                        )
+                        if c_sub is not None:
+                            c_bot = self._resolve_boundary_term_val(bot_dict, term, comp_name, iso_parent)
+                            flux += float(term["alpha"] * term["dG_bot"] * (c_sub[-1] - c_bot))
+
+        return flux
 
     def evaluate_transport_operator(self, u: np.ndarray) -> np.ndarray:
         """Computes T * u for all species: A * u_{i-1} + B_trans * u_i + C * u_{i+1}."""
@@ -1341,6 +1746,128 @@ class MonolithicNewtonSystem:
             Tu[1:, :] += self.A[1:, :] * u[:-1, :]
             Tu[:-1, :] += self.C[:-1, :] * u[1:, :]
         return Tu
+
+
+def _apply_server_updates(
+    input_specs: Sequence[Any],
+    parsed_values: Sequence[Any],
+    bc_map: dict[str, Any],
+    mp: Any,
+    mp_numpy: Any,
+    mono_system: MonolithicNewtonSystem,
+) -> list[str]:
+    """Apply validated external server updates to ``bc_map``, ``mp``, and transport stencils."""
+    species_defs = getattr(mp, "species_defs", None) or getattr(mp, "species", {})
+    if not isinstance(species_defs, dict):
+        species_defs = {}
+    iso_stds = getattr(mp, "_iso_stds", {}) or {}
+
+    changed_species: set[str] = set()
+    bulk_updates: dict[tuple[str, str], tuple[float, float]] = {}
+    delta_updates: dict[tuple[str, str, str], float] = {}
+
+    for spec, val in zip(input_specs, parsed_values):
+        if spec.kind == "param":
+            if spec.param == "w":
+                w_new = float(val)
+                mp.w = w_new
+                mp_numpy.w = w_new
+            elif spec.param == "phi":
+                phi_arr = np.asarray(val, dtype=np.float64)
+                if phi_arr.shape != (mono_system.num_cells,):
+                    raise ValueError(
+                        f"Porosity profile length {phi_arr.shape} does not match grid size ({mono_system.num_cells},)."
+                    )
+                mp.compaction_mode = "prescribed"
+                mp._server_phi_target = phi_arr
+            continue
+
+        sp = spec.species
+        if sp is None:
+            continue
+        if spec.kind == "bc_top":
+            old_val = float(bc_map[sp].get("top", 0.0) or 0.0)
+            bc_map[sp]["top"] = float(val)
+            setattr(mp, f"bc_{sp}", float(val))
+            setattr(mp_numpy, f"bc_{sp}", float(val))
+            bulk_updates[(sp, "top")] = (old_val, float(val))
+            changed_species.add(sp)
+        elif spec.kind == "bc_bot":
+            old_val = float(bc_map[sp].get("bot", 0.0) or 0.0)
+            bc_map[sp]["bot"] = float(val)
+            bulk_updates[(sp, "bot")] = (old_val, float(val))
+            changed_species.add(sp)
+        elif spec.kind in ("bc_top_delta", "bc_bot_delta") and spec.delta_key is not None:
+            side = "top" if spec.kind == "bc_top_delta" else "bot"
+            delta_field = spec.delta_key if side == "top" else f"bot_{spec.delta_key}"
+            bc_map[sp][delta_field] = float(val)
+            delta_updates[(sp, side, spec.delta_key)] = float(val)
+
+    for comp_name, comp_meta in species_defs.items():
+        if not isinstance(comp_meta, dict):
+            continue
+        if comp_name not in mono_system._species_index_map or comp_name not in bc_map:
+            continue
+        parent_sp = comp_meta.get("isotope_of")
+        std_key = comp_meta.get("isotope_standard")
+        if not parent_sp or not std_key:
+            continue
+        stoich = float(species_defs.get(parent_sp, {}).get("stoichiometry", 1.0))
+
+        for side in ("top", "bot"):
+            has_bulk = (parent_sp, side) in bulk_updates
+            has_delta = (parent_sp, side, std_key) in delta_updates
+            if not has_bulk and not has_delta:
+                continue
+
+            new_bulk = float(bc_map[parent_sp].get(side, 0.0) or 0.0)
+            delta_field = std_key if side == "top" else f"bot_{std_key}"
+            if has_delta and std_key in iso_stds:
+                d_val = delta_updates[(parent_sp, side, std_key)]
+                comp_val = get_l_mass(new_bulk * stoich, d_val, float(iso_stds[std_key]["ratio"]))
+            elif delta_field in bc_map[parent_sp] and std_key in iso_stds:
+                comp_val = get_l_mass(
+                    new_bulk * stoich,
+                    float(bc_map[parent_sp][delta_field]),
+                    float(iso_stds[std_key]["ratio"]),
+                )
+            else:
+                old_bulk, _ = bulk_updates[(parent_sp, side)]
+                old_comp = float(bc_map[comp_name].get(side, 0.0) or 0.0)
+                comp_val = old_comp * (new_bulk / old_bulk) if abs(old_bulk) > 1e-30 else 0.0
+
+            bc_map[comp_name][side] = float(comp_val)
+            if side == "top":
+                setattr(mp, f"bc_{comp_name}", float(comp_val))
+                setattr(mp_numpy, f"bc_{comp_name}", float(comp_val))
+            changed_species.add(comp_name)
+
+    ordered_changed = sorted(changed_species)
+    if ordered_changed:
+        mono_system.update_boundary_conditions(ordered_changed, mp)
+    return ordered_changed
+
+
+def _evaluate_instantaneous_returns(
+    return_specs: Sequence[Any],
+    mono_system: MonolithicNewtonSystem,
+    u_eval: np.ndarray,
+    c_eval: Any,
+    mp_eval: Any,
+) -> list[float]:
+    """Evaluate instantaneous ``server_returns`` metrics for the current state."""
+    vals: list[float] = []
+    for rspec in return_specs:
+        s_idx = mono_system._species_index_map[rspec.species]
+        if rspec.kind == "top_flux":
+            vals.append(mono_system.compute_boundary_flux(s_idx, u_eval, "top", c_eval=c_eval, mp_eval=mp_eval))
+        elif rspec.kind == "bottom_flux":
+            vals.append(mono_system.compute_boundary_flux(s_idx, u_eval, "bot", c_eval=c_eval, mp_eval=mp_eval))
+        elif rspec.kind == "top_conc":
+            vals.append(float(u_eval[0, s_idx]))
+        elif rspec.kind == "bottom_conc":
+            vals.append(float(u_eval[-1, s_idx]))
+    return vals
 
 
 def run_non_steady_state_solver_monolithic(
@@ -1395,6 +1922,7 @@ def run_non_steady_state_solver_monolithic(
         D_mol=D_mol,
         z=z,
     )
+    mono_system.load_state()
 
     N = mono_system.num_cells
     S = mono_system.num_species
@@ -1472,244 +2000,403 @@ def run_non_steady_state_solver_monolithic(
     wall_start_time = time.perf_counter()
     total_newton_iters = 0
 
-    try:
-        with blas_thread_limit(effective_blas_threads):
-            while (max_steps is None or step < max_steps) and total_time < t_end:
-                step += 1
+    w_callable = getattr(mp, "_w_callable", None)
+    phi_callable = getattr(mp, "_phi_callable", None)
+    recompute_D_mol = getattr(mp, "_recompute_D_mol", None)
 
-                for s_obj in species_struct:
-                    s_obj["var"].updateOld()
+    phi_raw_init = mp.phi.value if hasattr(mp.phi, "value") else mp.phi
+    phi_old_arr = np.asarray(phi_raw_init, dtype=np.float64)
+    if phi_old_arr.ndim == 0:
+        phi_old_arr = np.full(N, float(phi_old_arr), dtype=np.float64)
+    else:
+        phi_old_arr = phi_old_arr.copy()
 
-                mono_system.load_state()
-                u_old = mono_system.u_old.copy()
+    age_old_arr = np.asarray(
+        getattr(mp, "sediment_age", np.zeros(N, dtype=np.float64)),
+        dtype=np.float64,
+    ).copy()
+    last_w_used = float(getattr(mp, "w", 0.0))
+    last_phi_used = phi_old_arr.copy()
+    last_dphi_dt_used: np.ndarray | None = None
 
-                step_converged = False
-                step_first_attempt = True
+    def _advance_window(
+        t_target: float,
+        stop_on_steady_state: bool,
+        return_specs: Sequence[Any] | None = None,
+    ) -> tuple[bool, int, int, list[float]]:
+        nonlocal step, total_time, current_dt, status, last_video_time, next_milestone_pct, total_newton_iters, last_w_used, last_phi_used, last_dphi_dt_used
 
-                while not step_converged:
-                    try:
-                        # Current iterate starting at previous time step solution
-                        u_curr = u_old.copy() if step_first_attempt else mono_system.u_curr.copy()
-                        prev_wrms_err = math.inf
+        t_start = total_time
+        substeps = 0
+        newton_iters_window = 0
+        steady_reached = False
+        r_specs = list(return_specs) if return_specs else []
+        r_indices = [mono_system._species_index_map[r.species] for r in r_specs]
+        flux_accum = [0.0] * len(r_specs)
 
-                        for iter_idx in range(1, max_newton_iters + 1):
-                            total_newton_iters += 1
-                            governor_stats.total_sweeps += 1
+        while (max_steps is None or step < max_steps) and (
+            t_target - total_time
+        ) > 1e-12 * max(1.0, abs(t_target), abs(t_target - t_start)):
+            step += 1
+            substeps += 1
 
-                            # 1. Evaluate base reaction rates & update dynamic mixed-phase transport
-                            rates_base = _eval_rates(u_curr, current_dt)
-                            mono_system.update_dynamic_transport(c_numpy, mp_numpy)
+            for s_obj in species_struct:
+                s_obj["var"].updateOld()
 
-                            # 2. Form residual vector R = (eff_phi_vol / dt)*(u - u_old) + T*u - b_trans - vol*rates
-                            Tu = mono_system.evaluate_transport_operator(u_curr)
-                            R = (mono_system.eff_phi_vol / current_dt) * (u_curr - u_old) + Tu - mono_system.b_transport
-                            if mono_system.has_species_resolved_diffusion:
-                                R += mono_system.evaluate_species_resolved_residual(u_curr, c_numpy, mp_numpy)
-                            for s_idx, s_name in enumerate(mono_system.species_names):
-                                r_bulk = rates_base.get(s_name, 0.0)
-                                if hasattr(r_bulk, "value"):
-                                    r_bulk = np.asarray(r_bulk.value)
-                                R[:, s_idx] -= mono_system.vol * r_bulk
+            mono_system.load_state()
+            u_old = mono_system.u_old.copy()
 
-                            # 3. Form Chemical Jacobian J_chem[:, s, m] = dR_s / dC_m
-                            if jacobian_fn is not None:
-                                mono_system.J_chem[:] = jacobian_fn(
-                                    c_numpy, mp_numpy, k, mono_system.species_names
-                                )
+            remaining = t_target - total_time
+            dt_unclamped = dt_controller._dt
+            was_clamped = remaining < dt_unclamped - 1e-15 * max(1.0, dt_unclamped)
+            current_dt = remaining if was_clamped else dt_unclamped
+            effective_dt_min = (
+                min(dt_controller.dt_min, 0.1 * remaining)
+                if was_clamped
+                else dt_controller.dt_min
+            )
+            had_cutback = False
+
+            step_converged = False
+            step_first_attempt = True
+            phi_trial = phi_old_arr
+            age_trial = age_old_arr
+
+            while not step_converged:
+                try:
+                    t_trial = total_time + current_dt
+                    w_trial = (
+                        float(w_callable(t_trial))
+                        if w_callable is not None
+                        else float(getattr(mp, "w", 0.0))
+                    )
+                    compaction_mode = str(getattr(mp, "compaction_mode", "steady")).lower()
+                    phi_trial = phi_old_arr
+                    age_trial = age_old_arr
+                    dphi_dt_trial: np.ndarray | None = None
+
+                    if compaction_mode == "prescribed":
+                        if phi_callable is not None:
+                            phi_cand = np.asarray(phi_callable(z, t_trial), dtype=np.float64)
+                            phi_trial = (
+                                np.full(N, float(phi_cand), dtype=np.float64)
+                                if phi_cand.ndim == 0
+                                else phi_cand
+                            )
+                        elif getattr(mp, "_server_phi_target", None) is not None:
+                            phi_trial = np.asarray(mp._server_phi_target, dtype=np.float64)
+                        if not np.allclose(phi_trial, phi_old_arr, rtol=0.0, atol=1e-15):
+                            dphi_dt_trial = (phi_trial - phi_old_arr) / current_dt
+                    elif compaction_mode == "age_coupled":
+                        phi_top_cfg = float(getattr(mp, "_phi_top", phi_old_arr[0]))
+                        phi_bot_cfg = float(getattr(mp, "_phi_bottom", phi_old_arr[-1]))
+                        tau_comp_sec = float(
+                            getattr(mp, "_tau_comp_sec", 365.25 * 86400.0 * 100.0)
+                        )
+                        age_trial, phi_trial, dphi_dt_trial = advance_age_coupled_porosity(
+                            age_old_arr,
+                            phi_old_arr,
+                            z,
+                            mono_system.vol,
+                            w_trial,
+                            phi_top_cfg,
+                            phi_bot_cfg,
+                            tau_comp_sec,
+                            current_dt,
+                            Db=getattr(D_mol, "D_bio", None) if D_mol is not None else None,
+                            advection=float(getattr(mp, "advection", 0.0)),
+                        )
+                        if np.allclose(phi_trial, phi_old_arr, rtol=0.0, atol=1e-15):
+                            dphi_dt_trial = None
+
+                    need_transport_update = (
+                        (w_trial != last_w_used)
+                        or (dphi_dt_trial is not None)
+                        or (last_dphi_dt_used is not None)
+                        or (not np.array_equal(phi_trial, last_phi_used))
+                    )
+                    if need_transport_update:
+                        mp.w = w_trial
+                        mp_numpy.w = w_trial
+                        phi_changed = not np.array_equal(phi_trial, last_phi_used)
+                        if phi_changed:
+                            if hasattr(mp.phi, "setValue"):
+                                mp.phi.setValue(phi_trial)
                             else:
-                                mono_system.J_chem.fill(0.0)
-                                eps_rel = 1e-7
-                                for m_idx, m_name in enumerate(mono_system.species_names):
-                                    cm = u_curr[:, m_idx]
-                                    delta_m = eps_rel * np.maximum(np.abs(cm), 1e-6)
+                                mp.phi = phi_trial.copy()
+                            mp_numpy.phi.value[:] = phi_trial
+                        mono_system.update_transport(
+                            mp,
+                            w=w_trial,
+                            phi=(phi_trial if phi_changed else None),
+                            dphi_dt=dphi_dt_trial,
+                            recompute_D_mol=(recompute_D_mol if phi_changed else None),
+                        )
+                        last_w_used = w_trial
+                        last_phi_used = phi_trial.copy()
+                        last_dphi_dt_used = dphi_dt_trial
 
-                                    u_curr[:, m_idx] += delta_m
-                                    rates_pert = _eval_rates(u_curr, current_dt)
-                                    u_curr[:, m_idx] -= delta_m
+                    # Current iterate starting at previous time step solution
+                    u_curr = u_old.copy() if step_first_attempt else mono_system.u_curr.copy()
 
-                                    for s_idx, s_name in enumerate(mono_system.species_names):
-                                        r_p = rates_pert.get(s_name, 0.0)
-                                        r_b = rates_base.get(s_name, 0.0)
-                                        if hasattr(r_p, "value"):
-                                            r_p = np.asarray(r_p.value)
-                                        if hasattr(r_b, "value"):
-                                            r_b = np.asarray(r_b.value)
-                                        mono_system.J_chem[:, s_idx, m_idx] = (r_p - r_b) / delta_m
+                    for iter_idx in range(1, max_newton_iters + 1):
+                        total_newton_iters += 1
+                        newton_iters_window += 1
+                        governor_stats.total_sweeps += 1
 
-                            # 4 & 5. Assemble and solve linear system for delta_u
-                            inv_dt = mono_system.eff_phi_vol / current_dt + mono_system.B_trans
-                            mono_system.res[:] = -R
+                        # 1. Evaluate base reaction rates & update dynamic mixed-phase transport
+                        rates_base = _eval_rates(u_curr, current_dt)
+                        mono_system.update_dynamic_transport(c_numpy, mp_numpy)
 
-                            if mono_system.has_species_resolved_diffusion:
-                                mono_system.assemble_species_resolved_jacobian(
-                                    u_curr, c_numpy, mp_numpy, inv_dt, mono_system.J_chem
-                                )
-                                pack_block_tridiagonal_dgbsv_full(
-                                    mono_system.A_full,
-                                    mono_system.B_full,
-                                    mono_system.C_full,
-                                    mono_system.ab_banded_full,
-                                )
-                                solve_dgbsv_banded(
-                                    S,
-                                    mono_system.ab_banded_full,
-                                    mono_system.res,
-                                    mono_system.delta_u,
-                                    bw=2 * S - 1,
-                                )
-                            else:
-                                pack_block_tridiagonal_dgbsv_from_jacobian(
-                                    mono_system.A,
-                                    inv_dt,
-                                    mono_system.C,
-                                    mono_system.vol,
-                                    mono_system.J_chem,
-                                    mono_system.ab_banded,
-                                )
-                                solve_dgbsv_banded(
-                                    S,
-                                    mono_system.ab_banded,
-                                    mono_system.res,
-                                    mono_system.delta_u,
-                                )
+                        # 2. Form residual vector R = (eff_phi_vol*u - eff_phi_vol_old*u_old)/dt + T*u - b_trans - vol*rates
+                        Tu = mono_system.evaluate_transport_operator(u_curr)
+                        R = (
+                            mono_system.eff_phi_vol * u_curr - mono_system.eff_phi_vol_old * u_old
+                        ) / current_dt + Tu - mono_system.b_transport
+                        if mono_system.has_species_resolved_diffusion:
+                            R += mono_system.evaluate_species_resolved_residual(u_curr, c_numpy, mp_numpy)
+                        for s_idx, s_name in enumerate(mono_system.species_names):
+                            r_bulk = rates_base.get(s_name, 0.0)
+                            if hasattr(r_bulk, "value"):
+                                r_bulk = np.asarray(r_bulk.value)
+                            R[:, s_idx] -= mono_system.vol * r_bulk
 
-                            # 6. Backtracking line search with non-negativity protection
-                            is_wrms_ls = (getattr(mp, "newton_line_search_norm", "l2") == "wrms")
-                            if is_wrms_ls:
-                                res_norm_curr = compute_weighted_residual_norm_wrms(
-                                    R, inv_dt, u_curr, mono_system.atol_vec, newton_tol
-                                )
-                            else:
-                                res_norm_curr = np.sqrt(np.mean(R**2))
+                        # 3. Form Chemical Jacobian J_chem[:, s, m] = dR_s / dC_m
+                        if jacobian_fn is not None:
+                            mono_system.J_chem[:] = jacobian_fn(
+                                c_numpy, mp_numpy, k, mono_system.species_names
+                            )
+                        else:
+                            mono_system.J_chem.fill(0.0)
+                            eps_rel = 1e-7
+                            for m_idx, m_name in enumerate(mono_system.species_names):
+                                cm = u_curr[:, m_idx]
+                                delta_m = eps_rel * np.maximum(np.abs(cm), 1e-6)
 
-                            alpha = 1.0
-                            u_best = u_curr.copy()
-                            min_res_norm = res_norm_curr
-                            best_alpha = 1.0
+                                u_curr[:, m_idx] += delta_m
+                                rates_pert = _eval_rates(u_curr, current_dt)
+                                u_curr[:, m_idx] -= delta_m
 
-                            for line_step in range(4):
-                                u_trial = u_curr + alpha * mono_system.delta_u
-                                neg_mask = u_trial < 0.0
-                                if np.any(neg_mask):
-                                    u_trial[neg_mask] = np.where(u_curr[neg_mask] < 1e-6, 0.0, 0.1 * u_curr[neg_mask])
-
-                                rates_trial = _eval_rates(u_trial, current_dt)
-                                mono_system.update_dynamic_transport(c_numpy, mp_numpy)
-                                Tu_trial = mono_system.evaluate_transport_operator(u_trial)
-                                R_trial = (mono_system.eff_phi_vol / current_dt) * (u_trial - u_old) + Tu_trial - mono_system.b_transport
-                                if mono_system.has_species_resolved_diffusion:
-                                    R_trial += mono_system.evaluate_species_resolved_residual(u_trial, c_numpy, mp_numpy)
                                 for s_idx, s_name in enumerate(mono_system.species_names):
-                                    r_bulk = rates_trial.get(s_name, 0.0)
-                                    if hasattr(r_bulk, "value"):
-                                        r_bulk = np.asarray(r_bulk.value)
-                                    R_trial[:, s_idx] -= mono_system.vol * r_bulk
+                                    r_p = rates_pert.get(s_name, 0.0)
+                                    r_b = rates_base.get(s_name, 0.0)
+                                    if hasattr(r_p, "value"):
+                                        r_p = np.asarray(r_p.value)
+                                    if hasattr(r_b, "value"):
+                                        r_b = np.asarray(r_b.value)
+                                    mono_system.J_chem[:, s_idx, m_idx] = (r_p - r_b) / delta_m
 
-                                if is_wrms_ls:
-                                    res_norm_trial = compute_weighted_residual_norm_wrms(
-                                        R_trial, inv_dt, u_trial, mono_system.atol_vec, newton_tol
-                                    )
-                                else:
-                                    res_norm_trial = np.sqrt(np.mean(R_trial**2))
+                        # 4 & 5. Assemble and solve linear system for delta_u
+                        inv_dt = mono_system.eff_phi_vol / current_dt + mono_system.B_trans
+                        mono_system.res[:] = -R
 
-                                if res_norm_trial < min_res_norm or line_step == 3:
-                                    min_res_norm = res_norm_trial
-                                    u_best = u_trial
-                                    best_alpha = alpha
-                                    break
-                                alpha *= 0.5
-                                u_best = u_trial
-                                best_alpha = alpha
-
-                            # 7. Check convergence on actual projected step
-                            raw_newton_err = 0.0
-                            err_by_sp = {}
-                            is_wrms = (newton_norm == "wrms")
-                            for s_idx in range(S):
-                                atol_s = mono_system.atol_vec[s_idx]
-                                if is_wrms:
-                                    err_s = compute_species_residual_wrms(
-                                        u_best[:, s_idx],
-                                        u_curr[:, s_idx],
-                                        inner_tol=newton_tol,
-                                        atol=atol_s,
-                                    )
-                                else:
-                                    err_s = compute_species_residual_linf(
-                                        u_best[:, s_idx],
-                                        u_curr[:, s_idx],
-                                        inner_tol=newton_tol,
-                                        atol=atol_s,
-                                    )
-                                err_by_sp[mono_system.species_names[s_idx]] = float(err_s)
-                                raw_newton_err = max(raw_newton_err, err_s)
-
-                            u_curr[:] = u_best
-
-                            if getattr(mp, "verbose", False):
-                                max_du_per_species = {
-                                    mono_system.species_names[s]: float(np.max(np.abs(mono_system.delta_u[:, s])))
-                                    for s in range(S)
-                                }
-                                top_sp = sorted(max_du_per_species.items(), key=lambda x: x[1], reverse=True)[:3]
-                                print(
-                                    f"  [Iter {iter_idx}] max_R={np.max(np.abs(R)):.2e}, "
-                                    f"res_norm={min_res_norm:.2e}, "
-                                    f"max_du={np.max(np.abs(mono_system.delta_u)):.2e} ({top_sp}), "
-                                    f"alpha={best_alpha:.3f}, err={raw_newton_err:.2e} ({newton_norm})",
-                                    flush=True,
-                                )
-
-                            res_tol = float(getattr(mp, "newton_res_tol", 1e-12))
-                            res_converged = (min_res_norm <= 1e-6) if is_wrms_ls else (min_res_norm <= res_tol)
-                            if raw_newton_err <= 1.0 or res_converged:
-                                step_converged = True
-                                last_iters = iter_idx
-                                break
-
-                        if not step_converged:
-                            raise RuntimeError(
-                                f"Newton iteration failed to converge in {max_newton_iters} iterations (err={raw_newton_err:.2e}, details={err_by_sp})"
+                        if mono_system.has_species_resolved_diffusion:
+                            mono_system.assemble_species_resolved_jacobian(
+                                u_curr, c_numpy, mp_numpy, inv_dt, mono_system.J_chem
+                            )
+                            pack_block_tridiagonal_dgbsv_full(
+                                mono_system.A_full,
+                                mono_system.B_full,
+                                mono_system.C_full,
+                                mono_system.ab_banded_full,
+                            )
+                            solve_dgbsv_banded(
+                                S,
+                                mono_system.ab_banded_full,
+                                mono_system.res,
+                                mono_system.delta_u,
+                                bw=2 * S - 1,
+                            )
+                        else:
+                            pack_block_tridiagonal_dgbsv_from_jacobian(
+                                mono_system.A,
+                                inv_dt,
+                                mono_system.C,
+                                mono_system.vol,
+                                mono_system.J_chem,
+                                mono_system.ab_banded,
+                            )
+                            solve_dgbsv_banded(
+                                S,
+                                mono_system.ab_banded,
+                                mono_system.res,
+                                mono_system.delta_u,
                             )
 
-                    except Exception as ex:
-                        # Step failed: cut dt and retry
-                        step_first_attempt = False
+                        # 6. Backtracking line search with non-negativity protection
+                        is_wrms_ls = (getattr(mp, "newton_line_search_norm", "l2") == "wrms")
+                        if is_wrms_ls:
+                            res_norm_curr = compute_weighted_residual_norm_wrms(
+                                R, inv_dt, u_curr, mono_system.atol_vec, newton_tol
+                            )
+                        else:
+                            res_norm_curr = np.sqrt(np.mean(R**2))
+
+                        alpha = 1.0
+                        u_best = u_curr.copy()
+                        min_res_norm = res_norm_curr
+                        best_alpha = 1.0
+
+                        for line_step in range(4):
+                            u_trial = u_curr + alpha * mono_system.delta_u
+                            neg_mask = u_trial < 0.0
+                            if np.any(neg_mask):
+                                u_trial[neg_mask] = np.where(u_curr[neg_mask] < 1e-6, 0.0, 0.1 * u_curr[neg_mask])
+
+                            rates_trial = _eval_rates(u_trial, current_dt)
+                            mono_system.update_dynamic_transport(c_numpy, mp_numpy)
+                            Tu_trial = mono_system.evaluate_transport_operator(u_trial)
+                            R_trial = (
+                                mono_system.eff_phi_vol * u_trial - mono_system.eff_phi_vol_old * u_old
+                            ) / current_dt + Tu_trial - mono_system.b_transport
+                            if mono_system.has_species_resolved_diffusion:
+                                R_trial += mono_system.evaluate_species_resolved_residual(u_trial, c_numpy, mp_numpy)
+                            for s_idx, s_name in enumerate(mono_system.species_names):
+                                r_bulk = rates_trial.get(s_name, 0.0)
+                                if hasattr(r_bulk, "value"):
+                                    r_bulk = np.asarray(r_bulk.value)
+                                R_trial[:, s_idx] -= mono_system.vol * r_bulk
+
+                            if is_wrms_ls:
+                                res_norm_trial = compute_weighted_residual_norm_wrms(
+                                    R_trial, inv_dt, u_trial, mono_system.atol_vec, newton_tol
+                                )
+                            else:
+                                res_norm_trial = np.sqrt(np.mean(R_trial**2))
+
+                            if res_norm_trial < min_res_norm or line_step == 3:
+                                min_res_norm = res_norm_trial
+                                u_best = u_trial
+                                best_alpha = alpha
+                                break
+                            alpha *= 0.5
+                            u_best = u_trial
+                            best_alpha = alpha
+
+                        # 7. Check convergence on actual projected step
+                        raw_newton_err = 0.0
+                        err_by_sp = {}
+                        is_wrms = (newton_norm == "wrms")
+                        for s_idx in range(S):
+                            atol_s = mono_system.atol_vec[s_idx]
+                            if is_wrms:
+                                err_s = compute_species_residual_wrms(
+                                    u_best[:, s_idx],
+                                    u_curr[:, s_idx],
+                                    inner_tol=newton_tol,
+                                    atol=atol_s,
+                                )
+                            else:
+                                err_s = compute_species_residual_linf(
+                                    u_best[:, s_idx],
+                                    u_curr[:, s_idx],
+                                    inner_tol=newton_tol,
+                                    atol=atol_s,
+                                )
+                            err_by_sp[mono_system.species_names[s_idx]] = float(err_s)
+                            raw_newton_err = max(raw_newton_err, err_s)
+
+                        u_curr[:] = u_best
+
                         if getattr(mp, "verbose", False):
-                            print(f"  [RETRY step {step} at time={get_time_units(total_time):.2f~P}] {ex}", flush=True)
-                        current_dt = max(current_dt * dt_controller.cut_factor, dt_controller.dt_min)
-                        dt_controller._dt = current_dt
-                        if current_dt <= dt_controller.dt_min + 1e-15:
-                            from mantis.errors import SolverError
+                            max_du_per_species = {
+                                mono_system.species_names[s]: float(np.max(np.abs(mono_system.delta_u[:, s])))
+                                for s in range(S)
+                            }
+                            top_sp = sorted(max_du_per_species.items(), key=lambda x: x[1], reverse=True)[:3]
+                            print(
+                                f"  [Iter {iter_idx}] max_R={np.max(np.abs(R)):.2e}, "
+                                f"res_norm={min_res_norm:.2e}, "
+                                f"max_du={np.max(np.abs(mono_system.delta_u)):.2e} ({top_sp}), "
+                                f"alpha={best_alpha:.3f}, err={raw_newton_err:.2e} ({newton_norm})",
+                                flush=True,
+                            )
 
-                            raise SolverError(
-                                f"Monolithic solver failed at dt_min: {ex}",
-                                context="Monolithic solver",
-                            ) from ex
-                        continue
+                        res_tol = float(getattr(mp, "newton_res_tol", 1e-12))
+                        res_converged = (min_res_norm <= 1e-6) if is_wrms_ls else (min_res_norm <= res_tol)
+                        if raw_newton_err <= 1.0 or res_converged:
+                            step_converged = True
+                            last_iters = iter_idx
+                            break
 
-                # Step accepted
-                governor_stats.total_steps += 1
-                mono_system.sync_to_variables(u_curr)
-                if mono_system.dynamic_mixed_indices or mono_system.has_species_resolved_diffusion:
-                    evaluate_acid_base_speciation(c, mp)
-                if mono_system.dynamic_mixed_indices:
-                    evaluate_mixed_phase_fractions(
-                        c,
-                        mp,
-                        species_names=mono_system._dynamic_mixed_names,
-                        update_mp=True,
-                    )
-                total_time += current_dt
+                    if not step_converged:
+                        raise RuntimeError(
+                            f"Newton iteration failed to converge in {max_newton_iters} iterations (err={raw_newton_err:.2e}, details={err_by_sp})"
+                        )
 
-                # Optional post-step instantaneous reactions
-                if hasattr(mp, "instantenous_reactions") and mp.instantenous_reactions:
-                    try:
-                        equilibrium_reactions(mp, c, k, None, rates_base, current_dt)
-                    except Exception:
-                        pass
+                except Exception as ex:
+                    # Step failed: cut dt and retry
+                    step_first_attempt = False
+                    had_cutback = True
+                    if getattr(mp, "verbose", False):
+                        print(f"  [RETRY step {step} at time={get_time_units(total_time):.2f~P}] {ex}", flush=True)
+                    current_dt = max(current_dt * dt_controller.cut_factor, effective_dt_min)
+                    dt_controller._dt = current_dt
+                    if current_dt <= effective_dt_min + 1e-15 * max(1.0, effective_dt_min):
+                        from mantis.errors import SolverError
 
-                # Adapt dt based on Newton iterations
+                        raise SolverError(
+                            f"Monolithic solver failed at dt_min: {ex}",
+                            context="Monolithic solver",
+                        ) from ex
+                    continue
+
+            # Step accepted
+            governor_stats.total_steps += 1
+            phi_old_arr[:] = phi_trial
+            mono_system.eff_phi_vol_old[:] = mono_system.eff_phi_vol
+            if str(getattr(mp, "compaction_mode", "steady")).lower() == "age_coupled":
+                age_old_arr[:] = age_trial
+                mp.sediment_age = age_old_arr.copy()
+            mono_system.sync_to_variables(u_curr)
+            mono_system.u_curr[:] = u_curr
+            if mono_system.dynamic_mixed_indices or mono_system.has_species_resolved_diffusion:
+                evaluate_acid_base_speciation(c, mp)
+            if mono_system.dynamic_mixed_indices:
+                evaluate_mixed_phase_fractions(
+                    c,
+                    mp,
+                    species_names=mono_system._dynamic_mixed_names,
+                    update_mp=True,
+                )
+                mono_system.update_dynamic_transport(c_numpy, mp_numpy)
+
+            prev_time = total_time
+            if abs(current_dt - remaining) <= 1e-12 * max(1.0, abs(t_target)):
+                total_time = t_target
+                dt_used = t_target - prev_time
+            else:
+                total_time = prev_time + current_dt
+                dt_used = current_dt
+
+            if r_specs:
+                for r_i, (rspec, r_s_idx) in enumerate(zip(r_specs, r_indices)):
+                    if rspec.kind == "top_flux":
+                        flux_accum[r_i] += (
+                            mono_system.compute_boundary_flux(
+                                r_s_idx, u_curr, "top", c_eval=c_numpy, mp_eval=mp_numpy
+                            )
+                            * dt_used
+                        )
+                    elif rspec.kind == "bottom_flux":
+                        flux_accum[r_i] += (
+                            mono_system.compute_boundary_flux(
+                                r_s_idx, u_curr, "bot", c_eval=c_numpy, mp_eval=mp_numpy
+                            )
+                            * dt_used
+                        )
+
+            # Optional post-step instantaneous reactions
+            if hasattr(mp, "instantenous_reactions") and mp.instantenous_reactions:
+                try:
+                    equilibrium_reactions(mp, c, k, None, rates_base, dt_used)
+                except Exception:
+                    pass
+
+            # Adapt dt based on Newton iterations
+            if was_clamped and not had_cutback:
+                dt_controller._dt = dt_unclamped
+            else:
                 if last_iters <= target_optimal_iters:
                     dt_controller._dt = min(current_dt * dt_controller.growth_factor, dt_controller.dt_max)
                     governor_stats.multi_sweep_sweeps += 1
@@ -1718,18 +2405,19 @@ def run_non_steady_state_solver_monolithic(
                 else:
                     dt_controller._dt = max(current_dt * 0.85, dt_controller.dt_min)
                     governor_stats.graceful_sweeps += 1
-                current_dt = dt_controller._dt
+            current_dt = dt_controller._dt
 
-                # Milestone reporting
-                pct = int((total_time / t_end) * 100) if t_end < math.inf else 0
-                if step % 25 == 0 or pct >= next_milestone_pct:
-                    t_str = f"{get_time_units(total_time):.1f~P}"
-                    dt_str = f"{get_time_units(current_dt):.2f~P}"
-                    print(f"Step {step}, time={t_str} ({pct}%), dt={dt_str}, iters={last_iters}", flush=True)
-                    if pct >= next_milestone_pct:
-                        next_milestone_pct += 10
+            # Milestone reporting
+            pct = min(100, int((total_time / t_end) * 100)) if t_end < math.inf and t_end > 0 else 0
+            if step % 25 == 0 or (stop_on_steady_state and pct >= next_milestone_pct):
+                t_str = f"{get_time_units(total_time):.1f~P}"
+                dt_str = f"{get_time_units(dt_used):.2f~P}"
+                print(f"Step {step}, time={t_str} ({pct}%), dt={dt_str}, iters={last_iters}", flush=True)
+                if stop_on_steady_state and pct >= next_milestone_pct:
+                    next_milestone_pct += 10
 
-                # Grid-independent spatial L2 steady-state check
+            # Grid-independent spatial L2 steady-state check
+            if stop_on_steady_state:
                 dz_weights = (mono_system.vol / np.sum(mono_system.vol))[:, None]
                 rms_change_per_sp = np.sqrt(np.sum(((u_curr - u_old)**2) * dz_weights, axis=0))
                 rms_change = float(np.max(rms_change_per_sp))
@@ -1743,26 +2431,297 @@ def run_non_steady_state_solver_monolithic(
                 if steady_tol is not None and rms_change < steady_tol and step > 5:
                     status = f"Steady State Met: rms_change {rms_change:.2e} < tolerance {steady_tol:.2e}"
                     print(f"\n[Solver] {status} at time={get_time_units(total_time):.2f~P} (step {step}).", flush=True)
+                    steady_reached = True
                     break
 
-                # Live plotting / Video frame dispatch
-                if plot_queue is not None and video_dt_sec is not None:
-                    if (total_time - last_video_time) >= video_dt_sec or step == 1 or total_time >= t_end:
-                        last_video_time = total_time
-                        title_str = f"Time: {get_time_units(total_time):.2f~P}"
-                        write_to_queue_async(
-                            plot_queue,
-                            mp,
-                            c,
-                            getattr(mp, "k", k),
-                            species_list_full,
-                            z,
-                            D_mol,
-                            diagenetic_reactions,
-                            equilibrium_reactions,
-                            current_dt,
-                            title_str,
+            # Live plotting / Video frame dispatch
+            if plot_queue is not None and video_dt_sec is not None:
+                if (total_time - last_video_time) >= video_dt_sec or step == 1 or total_time >= t_target:
+                    last_video_time = total_time
+                    title_str = f"Time: {get_time_units(total_time):.2f~P}"
+                    write_to_queue_async(
+                        plot_queue,
+                        mp,
+                        c,
+                        getattr(mp, "k", k),
+                        species_list_full,
+                        z,
+                        D_mol,
+                        diagenetic_reactions,
+                        equilibrium_reactions,
+                        current_dt,
+                        title_str,
+                    )
+
+        dt_achieved = total_time - t_start
+        return_vals: list[float] = []
+        if r_specs:
+            for r_i, (rspec, r_s_idx) in enumerate(zip(r_specs, r_indices)):
+                if rspec.kind in ("top_flux", "bottom_flux"):
+                    if dt_achieved > 0.0:
+                        return_vals.append(float(flux_accum[r_i] / dt_achieved))
+                    else:
+                        side = "top" if rspec.kind == "top_flux" else "bot"
+                        return_vals.append(
+                            mono_system.compute_boundary_flux(
+                                r_s_idx, mono_system.u_curr, side, c_eval=c_numpy, mp_eval=mp_numpy
+                            )
                         )
+                elif rspec.kind == "top_conc":
+                    return_vals.append(float(mono_system.u_curr[0, r_s_idx]))
+                elif rspec.kind == "bottom_conc":
+                    return_vals.append(float(mono_system.u_curr[-1, r_s_idx]))
+
+        return steady_reached, substeps, newton_iters_window, return_vals
+
+    server_mode = bool(getattr(mp, "server_mode", False))
+
+    try:
+        with blas_thread_limit(effective_blas_threads):
+            if not server_mode:
+                _advance_window(t_end, stop_on_steady_state=True)
+            else:
+                from .server import MantisServer, ServerValidationError, validate_step_payload
+
+                input_specs = list(getattr(mp, "_server_input_specs", []))
+                return_specs = list(getattr(mp, "_server_return_specs", []))
+                server = MantisServer(
+                    socket_path=getattr(mp, "server_socket", f"/tmp/mantis_{getattr(mp, 'experiment', 'mantis')}.sock"),
+                    timeout=getattr(mp, "server_timeout", None),
+                )
+                server.start()
+                print(f"[Server] Listening on Unix socket: {server.socket_path}", flush=True)
+
+                try:
+                    spinup_steady = False
+                    if getattr(mp, "server_waits_for_steady_state", True):
+                        spinup_steady, _, _, _ = _advance_window(t_end, stop_on_steady_state=True)
+                        if not spinup_steady:
+                            print(
+                                f"[Server Warning] Spin-up reached t_end={get_time_units(t_end):.2f~P} "
+                                "before meeting steady_state_tolerance.",
+                                flush=True,
+                            )
+
+                    print("[Server] Ready and waiting for external client connection...", flush=True)
+                    server.accept()
+                    print("[Server] Client connected.", flush=True)
+
+                    while True:
+                        try:
+                            req = server.recv_request()
+                        except ServerValidationError as sve:
+                            server.send_response({"status": "error", "code": sve.code, "message": sve.message})
+                            continue
+
+                        if req is None:
+                            status = "Server client disconnected"
+                            break
+
+                        if req == "shutdown" or (isinstance(req, dict) and req.get("cmd") == "shutdown"):
+                            server.send_response({"status": "ok", "event": "shutdown"})
+                            status = "Server shutdown requested"
+                            break
+
+                        if req == "handshake" or (isinstance(req, dict) and req.get("cmd") == "handshake"):
+                            server.send_response({
+                                "status": "ok",
+                                "protocol_version": 1,
+                                "ready": True,
+                                "experiment": str(getattr(mp, "experiment", "mantis")),
+                                "time": float(total_time),
+                                "steady_state_reached": bool(spinup_steady),
+                                "waits_for": [s.raw for s in input_specs],
+                                "returns": [r.raw for r in return_specs],
+                                "species": list(mono_system.species_names),
+                                "z": np.asarray(z, dtype=np.float64).tolist(),
+                            })
+                            continue
+
+                        if isinstance(req, dict) and req.get("cmd") == "get_state":
+                            req_sp = req.get("species")
+                            resp_state: dict[str, Any] = {
+                                "status": "ok",
+                                "time": float(total_time),
+                                "values": _evaluate_instantaneous_returns(
+                                    return_specs, mono_system, mono_system.u_curr, c_numpy, mp_numpy
+                                ),
+                            }
+                            if req_sp is not None:
+                                if not isinstance(req_sp, list):
+                                    server.send_response({
+                                        "status": "error",
+                                        "code": "invalid_species",
+                                        "message": "'species' must be a list of species names.",
+                                    })
+                                    continue
+                                unknown = [s for s in req_sp if not hasattr(c, s)]
+                                if unknown:
+                                    server.send_response({
+                                        "status": "error",
+                                        "code": "unknown_species",
+                                        "message": f"Unknown species requested: {unknown}",
+                                    })
+                                    continue
+                                profiles: dict[str, list[float]] = {}
+                                for s_name in req_sp:
+                                    val_sp = getattr(c, s_name)
+                                    arr_sp = val_sp.value if hasattr(val_sp, "value") else val_sp
+                                    profiles[s_name] = np.asarray(arr_sp, dtype=np.float64).tolist()
+                                resp_state["profiles"] = profiles
+                            server.send_response(resp_state)
+                            continue
+
+                        if isinstance(req, dict) and req.get("cmd") == "save_state":
+                            exp_name = getattr(mp, "experiment", "model_output")
+                            out_path = str(req.get("path") or f"{exp_name}_state.npz")
+                            try:
+                                save_state(c, out_path, mp=mp)
+                                server.send_response({"status": "ok", "path": out_path})
+                            except Exception as exc:
+                                server.send_response({
+                                    "status": "error",
+                                    "code": "save_failed",
+                                    "message": str(exc),
+                                })
+                            continue
+
+                        is_step_req = isinstance(req, list) or (
+                            isinstance(req, dict) and req.get("cmd", "step") == "step"
+                        )
+                        if not is_step_req:
+                            server.send_response({
+                                "status": "error",
+                                "code": "unknown_command",
+                                "message": f"Unsupported request: {req!r}",
+                            })
+                            continue
+
+                        try:
+                            dt_ext, parsed_vals = validate_step_payload(
+                                req, input_specs, bc_map, num_cells=N
+                            )
+                        except ServerValidationError as sve:
+                            server.send_response({"status": "error", "code": sve.code, "message": sve.message})
+                            continue
+
+                        # Snapshot mutable state so solver failures roll back cleanly
+                        bc_snapshot = {sp: copy.deepcopy(bc_map[sp]) for sp in bc_map}
+                        mp_bc_snapshot = {
+                            f"bc_{sp}": getattr(mp, f"bc_{sp}", None) for sp in bc_map
+                        }
+                        w_snapshot = float(getattr(mp, "w", 0.0))
+                        phi_old_snapshot = phi_old_arr.copy()
+                        age_old_snapshot = age_old_arr.copy()
+                        eff_phi_old_snapshot = mono_system.eff_phi_vol_old.copy()
+                        comp_mode_snapshot = getattr(mp, "compaction_mode", "steady")
+                        server_phi_snapshot = getattr(mp, "_server_phi_target", None)
+                        u_snapshot = mono_system.u_curr.copy()
+                        c_snapshot = {
+                            s: np.array(
+                                getattr(c, s).value if hasattr(getattr(c, s), "value") else getattr(c, s),
+                                copy=True,
+                            )
+                            for s in species_list_full
+                        }
+                        c_old_snapshot = {
+                            s: np.array(getattr(c, s).old.value, copy=True)
+                            for s in species_list_full
+                            if hasattr(getattr(c, s), "old")
+                        }
+                        time_snapshot = total_time
+                        step_snapshot = step
+                        dt_ctrl_snapshot = dt_controller._dt
+                        curr_dt_snapshot = current_dt
+
+                        try:
+                            changed_sp = _apply_server_updates(
+                                input_specs, parsed_vals, bc_map, mp, mp_numpy, mono_system
+                            )
+                            _ = changed_sp
+                            t_before = total_time
+                            dt_controller._dt = min(dt_ext, dt_controller.dt_max)
+                            current_dt = dt_controller._dt
+                            _, win_substeps, win_iters, win_returns = _advance_window(
+                                total_time + dt_ext,
+                                stop_on_steady_state=False,
+                                return_specs=return_specs,
+                            )
+                            dt_achieved = total_time - t_before
+                            resp_step: dict[str, Any] = {
+                                "status": "ok",
+                                "time": float(total_time),
+                                "dt_achieved": float(dt_achieved),
+                                "substeps": int(win_substeps),
+                                "newton_iters": int(win_iters),
+                                "values": win_returns,
+                            }
+                            if isinstance(req, dict) and req.get("return_profiles"):
+                                resp_step["profiles"] = {
+                                    s_name: np.asarray(
+                                        getattr(c, s_name).value
+                                        if hasattr(getattr(c, s_name), "value")
+                                        else getattr(c, s_name),
+                                        dtype=np.float64,
+                                    ).tolist()
+                                    for s_name in mono_system.species_names
+                                }
+                            server.send_response(resp_step)
+                        except Exception as exc:
+                            # Roll back state cleanly on solver failure
+                            for sp_k, sp_data in bc_snapshot.items():
+                                bc_map[sp_k].clear()
+                                bc_map[sp_k].update(sp_data)
+                            for attr_k, attr_v in mp_bc_snapshot.items():
+                                if attr_v is not None:
+                                    setattr(mp, attr_k, attr_v)
+                                    setattr(mp_numpy, attr_k, attr_v)
+                            mono_system.update_boundary_conditions(list(bc_map.keys()), mp)
+                            for s_k, arr_v in c_snapshot.items():
+                                tgt = getattr(c, s_k)
+                                if hasattr(tgt, "setValue"):
+                                    tgt.setValue(arr_v)
+                                else:
+                                    tgt[:] = arr_v
+                                if s_k in c_numpy:
+                                    c_numpy[s_k].value[:] = arr_v
+                            for s_k, arr_old in c_old_snapshot.items():
+                                getattr(c, s_k).old.setValue(arr_old)
+                            mono_system.u_curr[:] = u_snapshot
+                            mp.w = w_snapshot
+                            mp_numpy.w = w_snapshot
+                            mp.compaction_mode = comp_mode_snapshot
+                            mp._server_phi_target = server_phi_snapshot
+                            phi_old_arr[:] = phi_old_snapshot
+                            age_old_arr[:] = age_old_snapshot
+                            mp.sediment_age = age_old_snapshot.copy()
+                            mono_system.eff_phi_vol_old[:] = eff_phi_old_snapshot
+                            if hasattr(mp.phi, "setValue"):
+                                mp.phi.setValue(phi_old_snapshot)
+                            else:
+                                mp.phi = phi_old_snapshot.copy()
+                            mp_numpy.phi.value[:] = phi_old_snapshot
+                            mono_system.update_transport(
+                                mp,
+                                w=w_snapshot,
+                                phi=phi_old_snapshot,
+                                dphi_dt=None,
+                                recompute_D_mol=recompute_D_mol,
+                            )
+                            last_w_used = w_snapshot
+                            last_phi_used = phi_old_snapshot.copy()
+                            last_dphi_dt_used = None
+                            total_time = time_snapshot
+                            step = step_snapshot
+                            dt_controller._dt = dt_ctrl_snapshot
+                            current_dt = curr_dt_snapshot
+                            server.send_response({
+                                "status": "error",
+                                "code": "solver_failed",
+                                "message": str(exc),
+                            })
+                finally:
+                    server.close()
 
     except KeyboardInterrupt:
         status = "Interrupted by user"
@@ -1772,6 +2731,7 @@ def run_non_steady_state_solver_monolithic(
         print(f"\nSimulation failed: {e}")
         traceback.print_exc()
 
+    mp.current_time = total_time
     wall_total = time.perf_counter() - wall_start_time
     swp_per_sec = (total_newton_iters / wall_total) if wall_total > 0 else 0.0
 
