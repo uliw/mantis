@@ -596,17 +596,95 @@ def relax_solution(curr_sol, last_sol, fraction):
     return sol * (sol >= 0)  # exclude negative solutions
 
 
+def compute_compaction_face_fluxes(
+    w_val: float | np.ndarray,
+    advection: float,
+    phi_val: float | np.ndarray,
+    dphi_dt: np.ndarray | None = None,
+    dx: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return ``(F_pw_faces, F_solid_faces, w_pw_cell, w_solid_cell)`` from fluid/solid continuity.
+
+    Integrates full transient continuity upward from the lower boundary ``z = L``:
+    - ``F_solid[i-1/2] = F_solid[i+1/2] - dphi_dt[i] * dx[i]``
+    - ``F_pw[i-1/2]    = F_pw[i+1/2]    + dphi_dt[i] * dx[i]``
+    where ``F_pw`` and ``F_solid`` have shape ``(N + 1,)`` (faces ``0 .. N``).
+    When ``dphi_dt is None``, reduces to steady-state compaction continuity.
+    """
+    phi_raw = getattr(phi_val, "value", phi_val)
+    phi_arr = np.asarray(phi_raw, dtype=np.float64)
+    if phi_arr.ndim == 0:
+        n_cells = len(dx) if dx is not None else 1
+        phi_arr = np.full(n_cells, float(phi_arr), dtype=np.float64)
+    else:
+        phi_arr = phi_arr.ravel()
+        n_cells = len(phi_arr)
+
+    w_raw = getattr(w_val, "value", w_val)
+    w_arr = np.asarray(w_raw, dtype=np.float64)
+    is_uniform_w = (w_arr.ndim == 0) or (w_arr.size > 0 and bool(np.all(w_arr == w_arr.ravel()[0])))
+
+    F_solid_faces = np.empty(n_cells + 1, dtype=np.float64)
+    F_pw_faces = np.empty(n_cells + 1, dtype=np.float64)
+
+    if dphi_dt is None and not is_uniform_w and w_arr.size == n_cells:
+        w_cells = w_arr.ravel()
+        phis = 1.0 - phi_arr
+        F_s_cells = phis * w_cells
+        F_p_cells = phi_arr * (w_cells - float(advection))
+        F_solid_faces[0] = F_s_cells[0]
+        F_solid_faces[-1] = F_s_cells[-1]
+        F_pw_faces[0] = F_p_cells[0]
+        F_pw_faces[-1] = F_p_cells[-1]
+        if n_cells > 1:
+            F_solid_faces[1:-1] = 0.5 * (F_s_cells[:-1] + F_s_cells[1:])
+            F_pw_faces[1:-1] = 0.5 * (F_p_cells[:-1] + F_p_cells[1:])
+        w_solid_cell = w_cells.copy()
+        w_pw_cell = w_cells - float(advection)
+        return F_pw_faces, F_solid_faces, w_pw_cell, w_solid_cell
+
+    w_inf = float(w_arr) if w_arr.ndim == 0 else float(w_arr.ravel()[-1])
+    phi_top = float(phi_arr[0])
+    phi_inf = float(phi_arr[-1])
+    F_solid_faces[n_cells] = (1.0 - phi_inf) * w_inf
+    F_pw_faces[n_cells] = phi_inf * w_inf - phi_top * float(advection)
+
+    if dphi_dt is None:
+        F_solid_faces[:n_cells] = F_solid_faces[n_cells]
+        F_pw_faces[:n_cells] = F_pw_faces[n_cells]
+    else:
+        if dx is None:
+            raise ValueError("Cell widths 'dx' are required when 'dphi_dt' is provided.")
+        dphi_arr = np.asarray(dphi_dt, dtype=np.float64).ravel()
+        dx_arr = np.asarray(dx, dtype=np.float64).ravel()
+        for i in range(n_cells - 1, -1, -1):
+            dm = dphi_arr[i] * dx_arr[i]
+            F_solid_faces[i] = F_solid_faces[i + 1] - dm
+            F_pw_faces[i] = F_pw_faces[i + 1] + dm
+
+    w_solid_cell = 0.5 * (F_solid_faces[:-1] + F_solid_faces[1:]) / np.maximum(1.0 - phi_arr, 1e-6)
+    w_pw_cell = 0.5 * (F_pw_faces[:-1] + F_pw_faces[1:]) / np.maximum(phi_arr, 1e-6)
+    return F_pw_faces, F_solid_faces, w_pw_cell, w_solid_cell
+
+
 def compute_compaction_velocities(
     w_val: float | np.ndarray,
     advection: float,
     phi_val: float | np.ndarray,
+    dphi_dt: np.ndarray | None = None,
+    dx: np.ndarray | None = None,
 ) -> tuple[float | np.ndarray, float | np.ndarray]:
-    """Return ``(w_pw, w_solid)`` satisfying steady-state fluid and solid compaction continuity.
+    """Return ``(w_pw, w_solid)`` satisfying fluid and solid compaction continuity.
 
-    When porosity varies with depth and burial velocity ``w_val`` is uniform:
+    When porosity varies with depth, ``dphi_dt is None``, and burial velocity ``w_val`` is uniform:
     - ``w_pw(z) = (w_inf * phi_inf - advection * phi_top) / phi(z)``
     - ``w_solid(z) = w_inf * (1 - phi_inf) / (1 - phi(z))``
     """
+    if dphi_dt is not None:
+        _, _, w_pw_cell, w_solid_cell = compute_compaction_face_fluxes(
+            w_val, advection, phi_val, dphi_dt=dphi_dt, dx=dx
+        )
+        return w_pw_cell, w_solid_cell
     phi_arr = np.asarray(phi_val, dtype=np.float64)
     w_arr = np.asarray(w_val, dtype=np.float64)
     is_uniform_w = (w_arr.ndim == 0) or (len(w_arr) > 0 and bool(np.all(w_arr == w_arr[0])))
@@ -4714,6 +4792,165 @@ def compute_sediment_age(
         age[i] = d_prime[i] - c_prime[i] * age[i + 1]
 
     return np.maximum(age, 0.0)
+
+
+def compute_age_coupled_porosity(
+    age_sec: np.ndarray,
+    phi_top: float,
+    phi_bottom: float,
+    tau_comp_sec: float,
+) -> np.ndarray:
+    """Compute sediment porosity from mean particle age ``age_sec`` [s]."""
+    tau_eff = max(float(tau_comp_sec), 1e-30)
+    age_arr = np.maximum(np.asarray(age_sec, dtype=np.float64), 0.0)
+    return float(phi_bottom) + (float(phi_top) - float(phi_bottom)) * np.exp(-age_arr / tau_eff)
+
+
+def step_sediment_age(
+    age_old: np.ndarray,
+    z: np.ndarray,
+    dx: np.ndarray,
+    phi_old: np.ndarray,
+    phi_new: np.ndarray,
+    F_solid_faces: np.ndarray,
+    Db: float | np.ndarray | None,
+    dt: float | None,
+) -> np.ndarray:
+    """Advance mean sediment age [s] over ``dt`` (or solve steady state when ``dt is None``)."""
+    from scipy.linalg import solve_banded
+
+    z_arr = np.asarray(z, dtype=np.float64).ravel()
+    dx_arr = np.asarray(dx, dtype=np.float64).ravel()
+    N = len(z_arr)
+    phis_old = np.maximum(1.0 - np.asarray(phi_old, dtype=np.float64).ravel(), 1e-6)
+    phis_new = np.maximum(1.0 - np.asarray(phi_new, dtype=np.float64).ravel(), 1e-6)
+    age_prev = np.asarray(age_old, dtype=np.float64).ravel()
+
+    if N == 1:
+        f_bot = float(F_solid_faces[-1])
+        if dt is None:
+            denom = max(f_bot, 1e-30)
+            return np.array([max(0.0, phis_new[0] * dx_arr[0] / denom)], dtype=np.float64)
+        stor = phis_new[0] * dx_arr[0] / dt
+        rhs0 = phis_new[0] * dx_arr[0] + (phis_old[0] * dx_arr[0] / dt) * age_prev[0]
+        return np.array([max(0.0, rhs0 / max(stor + f_bot, 1e-30))], dtype=np.float64)
+
+    if Db is None:
+        Db_arr = np.zeros(N, dtype=np.float64)
+    else:
+        Db_raw = getattr(Db, "value", Db)
+        Db_arr = np.asarray(Db_raw, dtype=np.float64)
+        if Db_arr.ndim == 0:
+            Db_arr = np.full(N, float(Db_arr), dtype=np.float64)
+        else:
+            Db_arr = Db_arr.ravel()
+
+    both_pos = (Db_arr[:-1] > 1e-30) & (Db_arr[1:] > 1e-30)
+    Db_face = np.zeros(N - 1, dtype=np.float64)
+    if np.any(both_pos):
+        Db_face[both_pos] = 2.0 / (1.0 / Db_arr[:-1][both_pos] + 1.0 / Db_arr[1:][both_pos])
+
+    phis_face = 0.5 * (phis_new[:-1] + phis_new[1:])
+    d_centers = z_arr[1:] - z_arr[:-1]
+    G = (phis_face * Db_face) / np.maximum(d_centers, 1e-30)
+    F_face = np.asarray(F_solid_faces[1:-1], dtype=np.float64)
+    Pe = F_face / np.maximum(G, 1e-30)
+    A_pe = np.where(G > 1e-30, np.maximum(0.0, (1.0 - 0.1 * np.abs(Pe)) ** 5), 0.0)
+    a_E = G * A_pe + np.maximum(F_face, 0.0)
+    a_W = G * A_pe + np.maximum(-F_face, 0.0)
+
+    ab = np.zeros((3, N), dtype=np.float64)
+    ab[0, 1:] = -a_W
+    ab[2, :-1] = -a_E
+    ab[1, 0] = a_E[0]
+    if N > 2:
+        ab[1, 1:-1] = a_W[:-1] + a_E[1:]
+    f_bot = float(F_solid_faces[-1])
+    if dt is None:
+        f_bot = max(f_bot, 1e-30)
+    ab[1, -1] = a_W[-1] + f_bot
+
+    rhs = phis_new * dx_arr
+    if dt is not None:
+        ab[1, :] += phis_new * dx_arr / dt
+        rhs = rhs + (phis_old * dx_arr / dt) * age_prev
+
+    age_new = solve_banded((1, 1), ab, rhs)
+    return np.maximum(age_new, 0.0)
+
+
+def solve_steady_age_porosity(
+    z: np.ndarray,
+    dx: np.ndarray,
+    w_inf: float,
+    phi_top: float,
+    phi_bottom: float,
+    tau_comp_sec: float,
+    Db: float | np.ndarray | None = None,
+    advection: float = 0.0,
+    max_iter: int = 30,
+    tol: float = 1e-12,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Solve self-consistent steady-state ``(age_sec, phi)`` for age-coupled compaction."""
+    N = len(z)
+    phi = np.full(N, 0.5 * (float(phi_top) + float(phi_bottom)), dtype=np.float64)
+    age_sec = np.zeros(N, dtype=np.float64)
+    dx_arr = np.asarray(dx, dtype=np.float64).ravel()
+
+    for _ in range(max_iter):
+        _, F_solid, _, _ = compute_compaction_face_fluxes(
+            w_inf, advection, phi, dphi_dt=None, dx=dx_arr
+        )
+        age_sec = step_sediment_age(
+            age_sec, z, dx_arr, phi, phi, F_solid, Db, dt=None
+        )
+        phi_next = compute_age_coupled_porosity(age_sec, phi_top, phi_bottom, tau_comp_sec)
+        if float(np.max(np.abs(phi_next - phi))) < tol:
+            phi = phi_next
+            break
+        phi = phi_next
+
+    return age_sec, phi
+
+
+def advance_age_coupled_porosity(
+    age_old: np.ndarray,
+    phi_old: np.ndarray,
+    z: np.ndarray,
+    dx: np.ndarray,
+    w_inf: float,
+    phi_top: float,
+    phi_bottom: float,
+    tau_comp_sec: float,
+    dt: float,
+    Db: float | np.ndarray | None = None,
+    advection: float = 0.0,
+    max_iter: int = 12,
+    tol: float = 1e-12,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Advance coupled ``(age_sec, phi, dphi_dt)`` implicitly over one time step ``dt``."""
+    dx_arr = np.asarray(dx, dtype=np.float64).ravel()
+    phi_prev = np.asarray(phi_old, dtype=np.float64).ravel()
+    age_prev = np.asarray(age_old, dtype=np.float64).ravel()
+    phi_curr = phi_prev.copy()
+    age_curr = age_prev.copy()
+
+    for _ in range(max_iter):
+        dphi_dt = (phi_curr - phi_prev) / dt
+        _, F_solid, _, _ = compute_compaction_face_fluxes(
+            w_inf, advection, phi_curr, dphi_dt=dphi_dt, dx=dx_arr
+        )
+        age_curr = step_sediment_age(
+            age_prev, z, dx_arr, phi_prev, phi_curr, F_solid, Db, dt=dt
+        )
+        phi_next = compute_age_coupled_porosity(age_curr, phi_top, phi_bottom, tau_comp_sec)
+        if float(np.max(np.abs(phi_next - phi_curr))) < tol:
+            phi_curr = phi_next
+            break
+        phi_curr = phi_next
+
+    dphi_dt = (phi_curr - phi_prev) / dt
+    return age_curr, phi_curr, dphi_dt
 
 
 def compute_apparent_rate_constant(
