@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-09
+
+### Added
+
+- **Lock-Step IPC Server & Client Mode (`server.py`, `model.py`, `monolithic_solver.py`, `__init__.py`)**:
+  - Added a Unix domain socket IPC server (`server_mode`) and public `MantisClient` API (NDJSON protocol) for lock-step coupling with external processes, supporting real-time updates to boundary conditions and sedimentation parameters, boundary flux/state queries, and optional steady-state spin-up.
+  - Added a preliminary client-server example (`src/mantis/examples/velde_with_server/`).
+- **Dynamic Sedimentation & Age-Coupled Compaction (`diff_lib.py`, `model.py`, `monolithic_solver.py`)**:
+  - Added implicit age-coupled porosity evolution and transient compaction continuity (`dphi_dt`) for time-dependent sedimentation rates and dynamic porosity profiles.
+  - Added callable `phi` support and compaction parameters (`z_decay`, `half_depth`, `z_half`, `compaction_timescale`), plus a new section in `Tutorial_2`.
+- **Test Coverage**:
+  - Added unit and integration tests for dynamic sedimentation/porosity (`tests/test_dynamic_sedimentation_and_porosity.py`) and server-mode coupling (`tests/test_server_mode.py`).
+
 ## [0.11.3] - 2026-12-07
 
 Documentation cleanup. No functional changes
