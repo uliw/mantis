@@ -1,0 +1,200 @@
+#+TITLE: Bioenergetic-Kinetic Reaction-Transport Modeling (Jin--Bethke)
+#+AUTHOR: Ulrich G. Wortmann
+#+STARTUP: showall shrink inlineimages
+#+OPTIONS: todo:nil tasks:nil tags:nil toc:t
+#+EXCLUDE_TAGS: noexport answer
+#+latex_compiler: lualatex
+#+LATEX_CLASS: koma-article
+#+latex_class_options: [11pt,letter]
+#+latex_header: \newlength\bibitemsep
+#+latex_header: \hypersetup{colorlinks=true,linkcolor=Navy,filecolor=Navy,urlcolor=Navy,citecolor=Navy,anchorcolor=Navy}
+
+* Overview
+
+Traditional diagenetic reaction-transport models rely on empirical Monod kinetics with explicit inhibition terms (e.g., $\text{O}_2$ inhibiting $\text{Fe(III)}$ reduction, and both inhibiting sulfate reduction). While effective for standard redox zonation, empirical inhibition cannot capture thermodynamic thresholds where reactions stall as products accumulate or electron donors are depleted.
+
+MANTIS provides native support for the **Jin--Bethke bioenergetic-kinetic rate law** (Jin & Bethke, 2003, 2007):
+
+$$R = V_{\max}(z)\,[X]\,F_K\,F_T$$
+
+where:
+- $V_{\max}(z)$ is the maximum volumetric (or cell-specific) rate, which can decline by orders of magnitude with depth via ~CellProfile~ or ~AgeProfile~.
+- $[X]$ is an optional prognostic microbial biomass concentration (~"biomass"~ key).
+- $F_K = \prod_j \frac{C_j}{C_j + K_j}$ is the kinetic Monod factor from ~limiters~.
+- $F_T$ is the **thermodynamic potential factor**:
+
+$$F_T = \max\!\left(0,\; 1 - \exp\!\left(\frac{\Delta G_r + m\,\Delta G_{\text{ATP}}}{\chi\,R\,T}\right)\right)$$
+
+with:
+- $\Delta G_r = \Delta G_r^\circ(T, P) + R\,T\,\ln Q$, where $Q = \prod_i a_i^{\nu_i}$ is the reaction quotient evaluated from species activities (mol/kg-H$_2$O).
+- $m\,\Delta G_{\text{ATP}}$ (or ~dG_min~) is the conserved biochemical energy threshold (typically $\Delta G_{\text{ATP}} \approx 45\;\text{kJ/mol}$).
+- $\chi$ is the average stoichiometric number of the rate-determining step (default ~1.0~).
+
+* Thermodynamic Database & Temperature/Pressure Corrections
+
+MANTIS ships with an apparent standard molal Gibbs free energy of formation ($\Delta G_f^\circ$) database compiled from **Amend & Shock (2001)** (~src/mantis/data/amend_shock_2001.py~), covering 81 key inorganic, organic, gas, and mineral species across 12 temperatures from $2\;^\circ\text{C}$ to $200\;^\circ\text{C}$ at $P_{\text{SAT}}$, plus standard partial molal volumes $\bar{V}_i^\circ$ for hydrostatic pressure corrections:
+
+$$\Delta G_f^\circ(T, P) = \Delta G_f^\circ(T, P_{\text{SAT}}) + 10^{-4}\,\bar{V}_i^\circ\,(P - P_{\text{SAT}})$$
+
+When a reaction specifies ~"bioenergetics"~, MANTIS automatically parses its balanced stoichiometry (including $\text{H}^+$ and implied $\text{H}_2\text{O}$) and computes $\Delta G_r^\circ(T(z), P(z))$ across the sediment column.
+
+** Custom Thermodynamic Files & Lumped Species
+
+You can extend or override the built-in database with a Python dictionary file passed to ~model.configure(thermodynamics_file="my_thermo.py")~:
+
+#+BEGIN_SRC python
+# my_thermo.py
+TEMPERATURES_C = (2.0, 25.0, 50.0)
+THERMODYNAMIC_SPECIES = {
+    "CustomMineral": {
+        "formula": "FeOOH",
+        "phase": "solid",
+        "dGf0_kJ_mol": (-486.0, -488.6, -491.5),
+        "V0_cm3_mol": 20.8,
+        "aliases": ("FeOOH",),
+    },
+    # Scalar shorthand (constant across T):
+    "MySubstrate": -369.33,
+}
+#+END_SRC
+
+For lumped organic pools (e.g., ~POC_fast~) in ~species.py~, you can either map them to a thermodynamic proxy or provide an inline formation energy:
+
+#+BEGIN_SRC python
+species = {
+    "POC_fast": {
+        "formula": "CH2O",
+        "phase": "solid",
+        "thermodynamic_species": "Acetate-",  # or inline "dGf0": -150.0
+        ...
+    },
+}
+#+END_SRC
+
+Alternatively, you can override $\Delta G_r^\circ$ directly on a reaction via ~"dGr0": -47.6~ inside its ~"bioenergetics"~ dictionary.
+
+* Activity Models & Salinity
+
+Thermodynamic activities $a_i = \gamma_i m_i$ require converting MANTIS porewater concentrations ($\text{mol/m}^3_{\text{pw}} = \text{mmol/L}_{\text{pw}}$) to molality ($\text{mol/kg-H}_2\text{O}$) using seawater density $\rho(T, S)$ and multiplying by the ionic activity coefficient $\gamma_i$.
+
+Configure the activity model in ~model.configure(...)~:
+- ~activity_model="ideal"~: $\gamma_i = 1$ (default when ~salinity == 0~).
+- ~activity_model="davies"~: Davies equation (valid up to $I \approx 0.5\;\text{mol/kg}$).
+- ~activity_model="b_dot"~: Extended Debye--Hückel / B-dot model with temperature-dependent $A(T), B(T), \dot{B}(T)$, Kielland ion-size parameters $\mathring{a}_i$, Setchenow salting-out for neutral gases, and osmotic water activity $a_{\text{H}_2\text{O}}$ (default when ~salinity > 0~).
+
+Solid phases are assigned unit activity ($a_i = 1$).
+
+* Live-Cell Depth Decline (~CellProfile~ vs. Dynamic ~biomass~)
+
+In marine sediments, active microbial cell density declines by orders of magnitude with depth. MANTIS supports two representations:
+
+1. **Prescribed depth profile in ~kinetic_constants.py~ (recommended when cell counts are known):**
+   Use ~CellProfile~ / ~cell_abundance~ to scale a constant cell-specific $v_{\max}$ by a power-law or exponential live-cell profile:
+
+#+BEGIN_SRC python
+from mantis.diff_lib import cell_abundance
+
+# X(z) = ((z + 0.01) / 0.01)**(-1.5) * 0.5 mol/(m^3 * yr)
+X_cells = cell_abundance(mode="power_law", X0=1.0, z0=0.01, b=1.5)
+
+kinetic_constants = {
+    "vmax_SRB": X_cells * "0.5 mol/(m^3 * yr)",
+    "K_Acetate": "0.05 mol/m^3",
+    "K_SO4": "0.2 mol/m^3",
+}
+#+END_SRC
+
+2. **Prognostic microbial biomass species:**
+   Define a solid/immobile biomass species (e.g., ~X_SRB~) in ~species.py~ and reference it with ~"biomass": "X_SRB"~ in ~reactions.py~.
+
+* Reaction Template (~reactions.py~)
+
+Bioenergetic reactions use the same declarative dictionary format as standard kinetic reactions, with an added ~"bioenergetics"~ block:
+
+#+BEGIN_SRC python
+limiters = {
+    "Acetate": "1.0 / (c.Acetate + K_Acetate)",
+    "SO4": "1.0 / (c.SO4 + K_SO4)",
+}
+
+reactions = [
+    {
+        "reaction_name": "acetoclastic_sulfate_reduction",
+        "reaction": "Acetate + SO4^2- -> 2 HCO3- + HS-",
+        "k_value_name": "vmax_SRB",
+        # "biomass": "X_SRB",              # Optional explicit biomass species
+        "limiters": ["Acetate", "SO4"],    # Kinetic Monod terms (F_K)
+        "bioenergetics": {
+            "chi": 1.0,                    # Average stoichiometric number
+            "m_atp": 1.0,                  # Mol ATP conserved per turnover
+            "dG_atp": 45.0,                # kJ / mol ATP (or model-wide default)
+            # "dGr0": -48.12,              # Optional manual override (kJ/mol)
+        },
+        "isotope_species": {
+            "SO4": "SO4_S32",
+            "H2S_tot": "H2S_tot_S32",
+        },
+        "isotope_fractionation": {
+            "SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"],
+        },
+    },
+]
+#+END_SRC
+
+Note that MANTIS automatically stores ~lim["F_T_<reaction_name>"]~ and diagnostic profiles ~RATES["F_T_<reaction_name>"]~ and ~RATES["dGr_<reaction_name>"]~.
+
+* Isotope Effects & Optional Back-Flux Modes
+
+By default, ~isotope_fractionation~ applies unidirectional kinetic fractionation gated by the bulk thermodynamic factor $F_T$ (so both light and heavy isotopes halt cleanly at thermodynamic equilibrium $F_T = 0$).
+
+For near-equilibrium systems where backward enzymatic fluxes alter the substrate pool, two opt-in ~"isotope_backflux"~ modes are supported:
+
+1. **Reversible substrate $\leftrightarrow$ product back-flux** (Holler et al., 2011; Eckert et al., 2011):
+   Splits the net rate $R_{\text{net}} = R_{\text{fwd}} F_T$ for tracked isotopes into a forward flux $R_{\text{fwd}}$ (fractionated by $\alpha_{\text{fwd}}$) and a reverse back-flux $R_{\text{rev}} = R_{\text{fwd}}(1 - F_T)$ (fractionated by $\alpha_{\text{rev}} = \alpha_{\text{fwd}} / \alpha_{\text{eq}}$):
+
+#+BEGIN_SRC python
+"isotope_backflux": {
+    "mode": "reversible",
+    "alpha_fwd": "msr_alpha",
+    "alpha_eq": "msr_alpha_eq",  # or numeric float, e.g., 1.070
+},
+#+END_SRC
+
+2. **Zero-net-mass reservoir exchange** (Wortmann et al., 2007, Eqs. 10--12 — e.g., $\delta^{18}\text{O}_{\text{SO}_4}$ exchange with ambient $\text{H}_2\text{O}$):
+   Leaves bulk concentrations unchanged while exchanging isotopes at volumetric rate $b = \kappa \, R_{\text{basis}}$ toward equilibrium with an external water reservoir:
+
+#+BEGIN_SRC python
+"isotope_backflux": {
+    "mode": "reservoir_exchange",
+    "bulk_species": "SO4",
+    "iso_species": "SO4_O16",
+    "kappa": 14.0,                 # Exchange-to-turnover ratio
+    "basis": "gross",              # "gross" (R_fwd) or "net" (R_net)
+    "epsilon_eq": 25.0,            # Equilibrium enrichment (permil)
+    "reservoir_delta": 0.0,        # Ambient water d18O (permil)
+    "standard_ratio": 2.0052e-3,   # VSMOW 18O/16O
+    "track_heavy": False,          # False if tracking light isotope (16O)
+},
+#+END_SRC
+
+* Solver & Jacobian Configuration
+
+Because $F_T$ couples reactants, products, and $\text{H}^+$ nonlinearly through $\ln Q$ and $\exp(\dots)$, ~DiageneticModel.classify_jacobian_strategy()~ automatically enables MANTIS's vectorized finite-difference chemical Jacobian whenever any reaction uses ~"bioenergetics"~ or ~"isotope_backflux"~. No manual solver flags are needed:
+
+#+BEGIN_SRC python
+model = DiageneticModel(
+    species="species.py",
+    reactions="reactions.py",
+    constants="kinetic_constants.py",
+)
+model.configure(
+    temp=10.0,              # Celsius (scalar or 1D array)
+    salinity=35.0,          # PSU
+    pressure=300.0,         # bar
+    activity_model="b_dot", # "ideal", "davies", or "b_dot"
+    dG_atp=45.0,            # kJ/mol ATP
+    t_end="1 kyr",
+    max_depth="0.5 m",
+)
+result = model.run()
+#+END_SRC
