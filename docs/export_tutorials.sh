@@ -15,7 +15,7 @@ echo "Exporting Tutorial org files to Markdown..."
 
 files_to_export=("$@")
 if [ ${#files_to_export[@]} -eq 0 ]; then
-    files_to_export=(Tutorial_1.org Tutorial_2.org Tutorial_3.org Tutorial_4.org getting_help.org)
+    files_to_export=(Tutorial_1.org Tutorial_2.org Tutorial_3.org Tutorial_4.org tutorial_5.org getting_help.org)
 fi
 
 for org_file in "${files_to_export[@]}"; do
