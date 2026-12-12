@@ -3148,7 +3148,59 @@ def partition_equilibrium_isotope(
     return c_iso * frac_target / denom
 
 
-partition_equilibrium_isotope_32 = partition_equilibrium_isotope
+def partition_equilibrium_isotope_32(
+    c_iso, frac_target, frac_other, alpha_eq, eps=1e-30
+):
+    return partition_equilibrium_isotope(c_iso, frac_target, frac_other, alpha_eq, eps=eps)
+
+
+def apply_reservoir_isotope_exchange(
+    LHS,
+    RATES,
+    mp,
+    bulk_species: str,
+    iso_species: str,
+    c_bulk,
+    c_iso,
+    exchange_flux,
+    f_eq_iso: float | np.ndarray,
+    has_solid: bool = False,
+    reaction_name: str = "isotope_exchange",
+    eps: float = 1e-30,
+):
+    """Apply zero-net-mass isotope exchange with an external reservoir (Wortmann et al., 2007).
+
+    Modifies only the tracked isotope species ``iso_species`` at rate::
+
+        R_ex = b * (f_eq_iso - c_iso / c_bulk)
+
+    treating the sink ``-(b / max(c_bulk, eps)) * fac`` implicitly in ``LHS``
+    and the source ``b * f_eq_iso * fac`` in ``RATES``.
+    """
+    if iso_species not in LHS or iso_species not in RATES:
+        return
+
+    phi = mp.phi
+    fac = (1.0 - phi) if has_solid else phi
+
+    c_bulk_arr = np.asarray(c_bulk, dtype=np.float64)
+    c_iso_arr = np.asarray(c_iso, dtype=np.float64)
+    b_arr = np.maximum(np.asarray(exchange_flux, dtype=np.float64), 0.0)
+    safe_bulk = np.maximum(c_bulk_arr, eps)
+    active = c_bulk_arr > 1e-12
+
+    sink_coeff = np.where(active, b_arr / safe_bulk, 0.0)
+    source_rate = np.where(active, b_arr * f_eq_iso, 0.0)
+    net_rate = source_rate - sink_coeff * c_iso_arr
+
+    LHS[iso_species] = LHS[iso_species] - sink_coeff * fac
+    RATES[iso_species] += net_rate * fac
+
+    if not getattr(mp, "in_solver", False):
+        key = f"r_{reaction_name}_{iso_species}"
+        if key not in RATES:
+            RATES[key] = np.zeros_like(net_rate)
+        RATES[key] += net_rate * fac
 
 
 def _classify_mixed_fraction_token(token: str, species_defs: dict[str, Any]) -> str | None:
@@ -5095,6 +5147,92 @@ class AgeScaledExpression:
         return f"{self.factor} * {self.age_profile!r}"
 
 
+class CellProfile:
+    """Represents a depth-dependent live microbial cell abundance scaling profile X(z).
+
+    Supports multi-order-of-magnitude downcore decline of active cells:
+    - ``mode="power_law"``: ((z + z0) / z0) ** (-b) (normalized to 1.0 at z = 0)
+    - ``mode="exponential"``: exp(-z / z_decay)
+    """
+
+    def __init__(
+        self,
+        mode: str = "power_law",
+        X0: float = 1.0,
+        z0: float = 0.01,
+        b: float = 1.0,
+        z_decay: float = 0.1,
+        z: Any = None,
+    ):
+        self.mode = mode.lower().strip()
+        self.X0 = float(X0)
+        self.z0 = float(z0)
+        self.b = float(b)
+        self.z_decay = float(z_decay)
+        self.z = z
+
+    def evaluate(self, z: Any = None) -> np.ndarray:
+        """Evaluate the live-cell profile on grid coordinates ``z`` (in meters)."""
+        z_use = z if z is not None else self.z
+        if z_use is None:
+            raise ValueError("Cannot evaluate CellProfile without sediment depth coordinates 'z'.")
+        z_arr = np.maximum(np.asarray(z_use, dtype=np.float64), 0.0)
+        if self.mode == "power_law":
+            if self.z0 <= 0.0:
+                raise ValueError("CellProfile 'z0' must be > 0 for power_law mode.")
+            return self.X0 * ((z_arr + self.z0) / self.z0) ** (-self.b)
+        elif self.mode == "exponential":
+            if self.z_decay <= 0.0:
+                raise ValueError("CellProfile 'z_decay' must be > 0 for exponential mode.")
+            return self.X0 * np.exp(-z_arr / self.z_decay)
+        else:
+            raise ValueError(f"Unknown CellProfile mode: '{self.mode}'. Expected 'power_law' or 'exponential'.")
+
+    def __mul__(self, other: Any) -> CellScaledExpression:
+        return CellScaledExpression(self, other)
+
+    def __rmul__(self, other: Any) -> CellScaledExpression:
+        return CellScaledExpression(self, other)
+
+    def __repr__(self) -> str:
+        return f"CellProfile(mode={self.mode!r}, X0={self.X0}, z0={self.z0}, b={self.b})"
+
+
+class CellScaledExpression:
+    """Combines a CellProfile with a cell-specific rate constant or unit string."""
+
+    def __init__(self, cell_profile: CellProfile, factor: Any):
+        self.cell_profile = cell_profile
+        self.factor = factor
+
+    def evaluate(self, z: Any = None) -> np.ndarray:
+        import pint
+
+        ureg = pint.UnitRegistry()
+        cell_arr = self.cell_profile.evaluate(z=z)
+        if isinstance(self.factor, (int, float)):
+            return cell_arr * float(self.factor)
+        elif isinstance(self.factor, str):
+            base_mag = ureg.Quantity(self.factor).to_base_units().magnitude
+            return cell_arr * float(base_mag)
+        raise TypeError(f"Unsupported factor type in CellScaledExpression: {type(self.factor)}")
+
+    def __repr__(self) -> str:
+        return f"{self.factor} * {self.cell_profile!r}"
+
+
+def cell_abundance(
+    mode: str = "power_law",
+    X0: float = 1.0,
+    z0: float = 0.01,
+    b: float = 1.0,
+    z_decay: float = 0.1,
+    z: Any = None,
+) -> CellProfile:
+    """Create a depth-dependent live-cell abundance profile for scaling V_max(z)."""
+    return CellProfile(mode=mode, X0=X0, z0=z0, b=b, z_decay=z_decay, z=z)
+
+
 class _ActiveAgeContext:
     """Thread/module context holding the latest defined sed_age instance."""
 
@@ -5279,6 +5417,44 @@ def convert_reaction_constants(
             else:
                 f_mag = float(v.factor)
             k_values[k] = _eval_age_profile(v.age_profile, factor_mag=f_mag)
+            continue
+
+        elif isinstance(v, CellProfile):
+            z = getattr(mp, "z", None) if mp is not None else v.z
+            if z is None:
+                k_values[k] = v
+            else:
+                k_values[k] = v.evaluate(z=z)
+            continue
+        elif isinstance(v, CellScaledExpression):
+            if isinstance(v.factor, str):
+                try:
+                    q = ureg.Quantity(v.factor)
+                    f_mag = float(q.to_base_units().magnitude)
+                except Exception as exc:
+                    from mantis.errors import UnitParseError
+
+                    filepath, lineno = _find_constant_location(k, filename, calling_frame)
+                    raise UnitParseError(
+                        f"Cannot parse/convert unit for reaction constant '{k}' with factor '{v.factor}': {exc}",
+                        file_path=filepath,
+                        line=lineno,
+                        context=f"[{k}] reaction constant",
+                    ) from exc
+            else:
+                f_mag = float(v.factor)
+            z = getattr(mp, "z", None) if mp is not None else v.cell_profile.z
+            if z is None:
+                k_values[k] = v
+            else:
+                k_values[k] = v.cell_profile.evaluate(z=z) * f_mag
+            continue
+        elif callable(v):
+            z = getattr(mp, "z", None) if mp is not None else None
+            if z is None:
+                k_values[k] = v
+            else:
+                k_values[k] = np.asarray(v(z), dtype=np.float64)
             continue
 
         if not isinstance(v, str):
