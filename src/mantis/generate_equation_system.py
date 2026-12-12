@@ -54,7 +54,7 @@ from mantis.reaction_translator import (
     translate_and_validate_reaction,
 )
 
-SCHEMA_VERSION = "canonical_v1"
+SCHEMA_VERSION = "canonical_v2"
 
 
 def compute_schema_fingerprint(
@@ -691,6 +691,55 @@ class ReactionSystemValidator:
                     f"[{rxn_name}] Invalid Python syntax in dynamic variable '{var_name}': '{expr_src}' ({se})."
                 )
 
+        # 6. Validate optional biomass species
+        biomass_sp = rxn_dict.get("biomass")
+        if biomass_sp is not None:
+            if not isinstance(biomass_sp, str) or biomass_sp not in self.valid_species:
+                errors.append(
+                    f"[{rxn_name}] Biomass species '{biomass_sp}' is not defined in species.py."
+                )
+
+        # 7. Validate optional bioenergetics block (Jin-Bethke)
+        bio_cfg = rxn_dict.get("bioenergetics")
+        if bio_cfg is not None:
+            if not isinstance(bio_cfg, dict):
+                errors.append(f"[{rxn_name}] 'bioenergetics' must be a dictionary.")
+            else:
+                chi_val = bio_cfg.get("chi", 1.0)
+                try:
+                    if float(chi_val) <= 0.0:
+                        errors.append(f"[{rxn_name}] bioenergetics['chi'] must be > 0, got {chi_val}.")
+                except (TypeError, ValueError):
+                    errors.append(f"[{rxn_name}] bioenergetics['chi'] must be numeric, got {chi_val!r}.")
+                for num_key in ("m_atp", "dG_atp", "dG_min", "dGr0"):
+                    if num_key in bio_cfg and bio_cfg[num_key] is not None:
+                        try:
+                            float(bio_cfg[num_key])
+                        except (TypeError, ValueError):
+                            errors.append(
+                                f"[{rxn_name}] bioenergetics['{num_key}'] must be numeric, got {bio_cfg[num_key]!r}."
+                            )
+
+        # 8. Validate optional isotope_backflux block
+        bf_cfg = rxn_dict.get("isotope_backflux")
+        if bf_cfg is not None:
+            bf_list = bf_cfg if isinstance(bf_cfg, list) else [bf_cfg]
+            for bf in bf_list:
+                if not isinstance(bf, dict):
+                    errors.append(f"[{rxn_name}] 'isotope_backflux' entries must be dictionaries.")
+                    continue
+                mode = str(bf.get("mode", "")).lower().strip()
+                if mode not in ("reversible", "reservoir_exchange"):
+                    errors.append(
+                        f"[{rxn_name}] isotope_backflux['mode'] must be 'reversible' or 'reservoir_exchange', got {mode!r}."
+                    )
+                elif mode == "reversible" and "alpha_eq" not in bf:
+                    errors.append(f"[{rxn_name}] reversible isotope_backflux requires 'alpha_eq'.")
+                elif mode == "reservoir_exchange":
+                    for req_k in ("bulk_species", "iso_species", "kappa"):
+                        if req_k not in bf:
+                            errors.append(f"[{rxn_name}] reservoir_exchange isotope_backflux requires '{req_k}'.")
+
         return errors
 
     def validate_reactions(self, reactions: list[dict[str, Any]]) -> list[str]:
@@ -1191,7 +1240,9 @@ class EquationSystemGenerator:
         k_val = r.get("k_value_name")
 
         # 1. Mechanism detection
-        if (
+        if r.get("bioenergetics") is not None:
+            mechanism = "bioenergetic"
+        elif (
             is_rev
             or r.get("type") == "reversible_saturation"
             or (isinstance(k_val, dict) and any(k in k_val for k in ("precipitation", "dissolution", "equilibrium")))
@@ -1315,10 +1366,17 @@ class EquationSystemGenerator:
         ]
 
         def _kinetic_conc_term(sp_tok: str) -> str:
-            p_sp = self.validator.get_parent_species(sp_tok)
             sp_entry = self.validator.chem_table.entries.get(sp_tok)
-            if sp_entry is not None and sp_entry.is_carbonate_subspecies and p_sp == "DIC":
-                return f'getattr(c, "{sp_tok}")'
+            p_sp = sp_entry.transport_parent if sp_entry is not None else self.validator.get_parent_species(sp_tok)
+            if sp_tok in ("CO2", "HCO3", "CO3") and p_sp not in self.validator.valid_species and "DIC" in self.validator.valid_species:
+                p_sp = "DIC"
+            if (
+                self.validator.is_carbonate
+                and sp_entry is not None
+                and sp_entry.is_carbonate_subspecies
+                and p_sp == "DIC"
+            ):
+                return f'(getattr(c, "{sp_tok}") if hasattr(c, "{sp_tok}") else getattr(c, "{p_sp}"))'
             spec = self.validator.get_speciation_factor_expr(sp_tok)
             return f'getattr(c, "{p_sp}")' if not spec else f'(getattr(c, "{p_sp}") * {spec})'
 
@@ -1482,6 +1540,440 @@ class EquationSystemGenerator:
                     f'            coeff_master={coeff_var_name}, rate_master={coeff_var_name} * getattr(c, "{iso_master}"),',
                     f'            has_solid=has_solid, reaction_name="{iso_rxn_name}",',
                     f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
+                    '        )',
+                ])
+
+        if r_name != fn_name:
+            lines.append(f'{r_name} = {fn_name}')
+        lines.append('')
+        return lines
+
+    def _generate_bioenergetic_reaction_fn(self, r: dict[str, Any], cat: ReactionCategory) -> list[str]:
+        """Generate a Jin-Bethke bioenergetic-kinetic reaction function: R = V_max * [X] * F_K * F_T."""
+        r_name = r.get("reaction_name", "rxn")
+        fn_name = f"rxn_{r_name}"
+        tr = self.validator.get_translated_reaction(r)
+        kinetic_r = tr.kinetic_reactants or tr.canonical_reactants
+        has_solid = cat.has_solid_reactant
+        k_name = r.get("k_value_name")
+        bio_cfg = r.get("bioenergetics") or {}
+
+        # Select master reactant from transport-backed kinetic reactants (prefer solid/mixed)
+        candidates = [
+            (coeff, sp) for coeff, sp in kinetic_r
+            if self.validator.is_transport_species(self.validator.get_parent_species(sp))
+        ]
+        if not candidates:
+            candidates = kinetic_r
+
+        master_coeff, master_sp = candidates[0]
+        for coeff, sp in candidates:
+            if self.validator.get_species_phase(sp) in ("solid", "mixed"):
+                master_coeff, master_sp = coeff, sp
+                break
+
+        master_parent = self.validator.get_parent_species(master_sp)
+        if master_parent in tr.transport_reactants:
+            master_coeff = float(tr.transport_reactants[master_parent])
+
+        ref_sp = r.get("ref_species")
+        ref_coeff = float(r.get("stoich_ref", 1.0))
+        if ref_sp:
+            if "stoich_ref" not in r:
+                if ref_sp in tr.transport_reactants:
+                    ref_coeff = float(tr.transport_reactants[ref_sp])
+                else:
+                    for coeff, sp in kinetic_r:
+                        if self.validator.get_parent_species(sp) == ref_sp or sp == ref_sp:
+                            ref_coeff = float(coeff)
+                            break
+        else:
+            ref_sp = master_parent
+            ref_coeff = float(master_coeff)
+
+        other_reactants_entries = []
+        for p_sp, t_coeff in tr.transport_reactants.items():
+            if p_sp != master_parent:
+                other_reactants_entries.append(f'"{p_sp}": {t_coeff}')
+        other_reactants_str = "{" + ", ".join(other_reactants_entries) + "}"
+        transport_products = dict(tr.transport_products)
+
+        doc_line = f'    """Bioenergetic Reaction (Jin-Bethke): {r.get("reaction", "")}'
+        if abs(tr.delta_dic) > 1e-12 or abs(tr.delta_ta) > 1e-12:
+            doc_line += f' -> transport: {tr.transport_reaction_str}'
+        doc_line += '"""'
+
+        lines = [
+            f'def {fn_name}(c, k_val, lim, LHS, RHS, RATES, CROSS, mp):',
+            doc_line,
+            f'    has_solid = {has_solid}',
+            f'    k_num = mp.k.get("{k_name}") if hasattr(mp, "k") else getattr(k_val, "{k_name}", 0.0)',
+        ]
+
+        def _kinetic_conc_term(sp_tok: str) -> str:
+            sp_entry = self.validator.chem_table.entries.get(sp_tok)
+            p_sp = sp_entry.transport_parent if sp_entry is not None else self.validator.get_parent_species(sp_tok)
+            if sp_tok in ("CO2", "HCO3", "CO3") and p_sp not in self.validator.valid_species and "DIC" in self.validator.valid_species:
+                p_sp = "DIC"
+            if (
+                self.validator.is_carbonate
+                and sp_entry is not None
+                and sp_entry.is_carbonate_subspecies
+                and p_sp == "DIC"
+            ):
+                return f'(getattr(c, "{sp_tok}") if hasattr(c, "{sp_tok}") else getattr(c, "{p_sp}"))'
+            spec = self.validator.get_speciation_factor_expr(sp_tok)
+            return f'getattr(c, "{p_sp}")' if not spec else f'(getattr(c, "{p_sp}") * {spec})'
+
+        # Kinetic factor F_K (and optional biomass [X])
+        biomass_sp = r.get("biomass")
+        fk_terms: list[str] = ["k_num"]
+        if biomass_sp:
+            fk_terms.append(f'np.maximum(getattr(c, "{biomass_sp}"), 0.0)')
+
+        # Check if one limiter can be factored implicitly with master_parent
+        limiters_defs = getattr(self.validator, "limiters_defs", {})
+        master_factored = False
+        fk_master_terms: list[str] = list(fk_terms)
+
+        for l_name in (r.get("limiters") or []):
+            raw_lim_expr = limiters_defs.get(l_name, "")
+            is_implicit_master = (
+                not master_factored
+                and isinstance(raw_lim_expr, str)
+                and "1.0 /" in raw_lim_expr
+                and f"c.{master_parent}" in raw_lim_expr
+            )
+            if is_implicit_master:
+                lines.append(f'    _lim_{l_name}_imp = lim.get("{l_name}_implicit", lim.get("{l_name}", 1.0))')
+                lines.append(f'    _lim_{l_name}_exp = lim.get("{l_name}_explicit", lim.get("{l_name}", 1.0))')
+                fk_master_terms.append(f'_lim_{l_name}_imp')
+                fk_terms.append(f'_lim_{l_name}_exp')
+                master_factored = True
+            else:
+                lines.append(f'    _lim_{l_name} = lim.get("{l_name}_explicit", lim.get("{l_name}", 1.0))')
+                fk_master_terms.append(f'_lim_{l_name}')
+                fk_terms.append(f'_lim_{l_name}')
+
+        for i_name in (r.get("inhibitors") or []):
+            lines.append(f'    _inh_{i_name} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            fk_master_terms.append(f'_inh_{i_name}')
+            fk_terms.append(f'_inh_{i_name}')
+
+        lines.append(f'    _rate_fwd = {" * ".join(fk_terms)}')
+
+        # Thermodynamic factor F_T = max(0, 1 - exp((dGr + m * dG_ATP) / (chi * R * T)))
+        chi = float(bio_cfg.get("chi", 1.0))
+        m_atp = float(bio_cfg.get("m_atp", 1.0))
+        lines.append(f'    _T_K = np.asarray(getattr(mp, "temp", 25.0), dtype=np.float64) + 273.15')
+        lines.append(f'    _RT = 8.31446261815324e-3 * _T_K')
+        if "dGr0" in bio_cfg and bio_cfg["dGr0"] is not None:
+            lines.append(f'    _dGr0 = {float(bio_cfg["dGr0"])}')
+        else:
+            lines.append(f'    _dGr0 = getattr(mp, "bio_dGr0", {{}}).get("{r_name}", 0.0)')
+
+        if "dG_min" in bio_cfg and bio_cfg["dG_min"] is not None:
+            lines.append(f'    _dG_thresh = {float(bio_cfg["dG_min"])}')
+        elif "dG_atp" in bio_cfg and bio_cfg["dG_atp"] is not None:
+            lines.append(f'    _dG_thresh = {m_atp} * {float(bio_cfg["dG_atp"])}')
+        else:
+            lines.append(f'    _dG_thresh = {m_atp} * float(getattr(mp, "dG_atp", 45.0))')
+
+        # Build ln(Q) from canonical reactants, products, and implied_h2o
+        lines.append('    _act_map = getattr(mp, "bio_activity_factors", {})')
+        lines.append('    _lnQ = np.zeros_like(_T_K, dtype=np.float64) if np.ndim(_T_K) > 0 else 0.0')
+
+        def _append_ln_activity(coeff: float, sp_tok: str, sign: float) -> None:
+            sp_entry = self.validator.chem_table.entries.get(sp_tok)
+            sp_phase = sp_entry.phase if sp_entry is not None else self.validator.get_species_phase(sp_tok)
+            if sp_phase == "solid":
+                return  # Pure solid activity = 1 -> ln(a) = 0
+            if sp_tok in ("H2O", "H2O(l)"):
+                lines.append(
+                    f'    _aw = np.maximum(np.asarray(getattr(mp, "water_activity", 1.0), dtype=np.float64), 1e-30)'
+                )
+                lines.append(f'    _lnQ = _lnQ + ({sign * float(coeff)}) * np.log(_aw)')
+                return
+            if sp_tok in ("Hplus", "H+", "H^+"):
+                lines.append(
+                    '    _a_H = np.maximum(getattr(c, "Hplus"), 1e-30) if hasattr(c, "Hplus") '
+                    'else (10.0 ** (-np.asarray(getattr(mp, "pH", 7.5), dtype=np.float64)))'
+                )
+                lines.append(f'    _lnQ = _lnQ + ({sign * float(coeff)}) * np.log(_a_H)')
+                return
+            conc_expr = _kinetic_conc_term(sp_tok)
+            lines.append(
+                f'    _af_{sp_tok} = _act_map.get("{sp_tok}", 1.0e-3)'
+            )
+            lines.append(
+                f'    _a_{sp_tok} = np.maximum(np.asarray({conc_expr}, dtype=np.float64) * _af_{sp_tok}, 1.0e-30)'
+            )
+            lines.append(f'    _lnQ = _lnQ + ({sign * float(coeff)}) * np.log(_a_{sp_tok})')
+
+        has_explicit_h2o = False
+        for coeff, sp in tr.canonical_reactants:
+            if sp in ("H2O", "H2O(l)"):
+                has_explicit_h2o = True
+            _append_ln_activity(coeff, sp, -1.0)
+        for coeff, sp in tr.canonical_products:
+            if sp in ("H2O", "H2O(l)"):
+                has_explicit_h2o = True
+            _append_ln_activity(coeff, sp, +1.0)
+        if tr.implied_h2o is not None and abs(tr.implied_h2o) > 1e-12 and not has_explicit_h2o:
+            _append_ln_activity(tr.implied_h2o, "H2O", +1.0)
+
+        lines.extend([
+            '    _dGr = _dGr0 + _RT * _lnQ',
+            '    _dG_net = _dGr + _dG_thresh',
+            f'    _exp_arg = np.minimum(_dG_net / ({chi} * _RT), 0.0)',
+            '    _F_T = np.where(_dG_net < 0.0, 1.0 - np.exp(_exp_arg), 0.0)',
+            f'    if isinstance(lim, dict):',
+            f'        lim["F_T_{r_name}"] = _F_T',
+            '    if not getattr(mp, "in_solver", False):',
+            f'        RATES["dGr_{r_name}"] = _dGr',
+            f'        RATES["F_T_{r_name}"] = _F_T',
+            '    _rate_net = _rate_fwd * _F_T',
+        ])
+
+        if master_factored:
+            lines.extend([
+                f'    coeff_master = ({" * ".join(fk_master_terms)}) * _F_T',
+                f'    rate_master = _rate_net',
+            ])
+        else:
+            lines.extend([
+                f'    rate_master = _rate_net',
+                f'    coeff_master = rate_master / np.maximum(getattr(c, "{master_parent}"), 1e-30)',
+            ])
+
+        lines.extend([
+            '    add_coupled_reaction(',
+            '        CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+            f'        master_species={{"{master_parent}": {master_coeff}}},',
+            f'        reactants={other_reactants_str},',
+            f'        products={transport_products},',
+            '        coeff_master=coeff_master, rate_master=rate_master,',
+            f'        has_solid=has_solid, reaction_name="{r_name}",',
+            f'        ref_species="{ref_sp}", stoich_ref={ref_coeff},',
+            '    )',
+        ])
+
+        # Isotope handling (standard unidirectional OR opt-in back-flux modes)
+        bf_raw = r.get("isotope_backflux")
+        bf_list = bf_raw if isinstance(bf_raw, list) else ([bf_raw] if isinstance(bf_raw, dict) else [])
+        rev_bf = [b for b in bf_list if str(b.get("mode", "")).lower().strip() == "reversible"]
+        res_bf = [b for b in bf_list if str(b.get("mode", "")).lower().strip() == "reservoir_exchange"]
+
+        iso_sp_maps = self.validator.derive_isotope_species_maps(r)
+        if iso_sp_maps:
+            lines.append('    if getattr(mp, "isotopes", False):')
+            for iso_idx, iso_sp_map in enumerate(iso_sp_maps):
+                iso_r_candidates = [
+                    (coeff, sp, self.validator.get_parent_species(sp))
+                    for coeff, sp in kinetic_r
+                    if self.validator.get_parent_species(sp) in iso_sp_map
+                ]
+                if not iso_r_candidates:
+                    continue
+                iso_master_coeff, _iso_orig_sp, iso_master_parent = iso_r_candidates[0]
+                if iso_master_parent in tr.transport_reactants:
+                    iso_master_coeff = float(tr.transport_reactants[iso_master_parent])
+                iso_master = iso_sp_map[iso_master_parent]
+
+                # Find matching isotope_fractionation entry
+                iso_frac = r.get("isotope_fractionation")
+                matched_frac = None
+                if iso_frac:
+                    for f_key, f_val in iso_frac.items():
+                        f_src = f_key.split(" ")[0]
+                        for b_sp, i_sp in iso_sp_map.items():
+                            if f_src in (b_sp, i_sp):
+                                matched_frac = (f_key, f_val)
+                                break
+                        if matched_frac:
+                            break
+
+                alpha_name: str | None = None
+                lim_name: str | None = None
+                frac_key = ""
+                if matched_frac:
+                    frac_key, frac_val = matched_frac
+                    if isinstance(frac_val, (list, tuple)):
+                        if len(frac_val) >= 1:
+                            alpha_name = str(frac_val[0])
+                            lim_name = str(frac_val[1]) if len(frac_val) >= 2 and frac_val[1] else None
+                    elif frac_val is not None:
+                        alpha_name = str(frac_val)
+
+                iso_other_reactants: dict[str, float] = {}
+                for p_sp, t_coeff in tr.transport_reactants.items():
+                    if p_sp != iso_master_parent and p_sp in iso_sp_map:
+                        iso_other_reactants[iso_sp_map[p_sp]] = t_coeff
+                iso_products: dict[str, float] = {}
+                for p_sp, t_coeff in tr.transport_products.items():
+                    if p_sp in iso_sp_map:
+                        iso_products[iso_sp_map[p_sp]] = t_coeff
+
+                iso_elem = self.validator.get_species_element(iso_master) or ""
+                iso_suffix = f"_{iso_elem}" if len(iso_sp_maps) > 1 and iso_elem else ""
+                iso_rxn_name = f"{r_name}_iso{iso_suffix}"
+
+                # Check if reversible backflux applies to this isotope element/pair
+                matched_rev = None
+                for rb in rev_bf:
+                    rb_elem = rb.get("element")
+                    if rb_elem is None or rb_elem == iso_elem or rb.get("reactant") in iso_sp_map:
+                        matched_rev = rb
+                        break
+
+                if matched_rev is not None:
+                    # Holler et al. (2011) / Eckert et al. (2011) reversible forward + backward isotope fluxes
+                    lines.append(
+                        f'        _iso_fwd_base_{iso_idx} = _rate_fwd / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
+                    )
+                    if alpha_name is not None:
+                        alpha_fwd_expr = (
+                            f'1.0 + (getattr(mp, "{alpha_name}", 1.0) - 1.0) * lim.get("{lim_name}_explicit", lim.get("{lim_name}", 1.0))'
+                            if lim_name is not None
+                            else f'getattr(mp, "{alpha_name}", 1.0)'
+                        )
+                    elif "alpha_fwd" in matched_rev:
+                        af = matched_rev["alpha_fwd"]
+                        alpha_fwd_expr = f'getattr(mp, "{af}", 1.0)' if isinstance(af, str) else str(float(af))
+                    else:
+                        alpha_fwd_expr = "1.0"
+
+                    aeq = matched_rev["alpha_eq"]
+                    alpha_eq_expr = f'getattr(mp, "{aeq}", 1.0)' if isinstance(aeq, str) else str(float(aeq))
+
+                    lines.extend([
+                        f'        _alpha_fwd_{iso_idx} = {alpha_fwd_expr}',
+                        f'        _alpha_eq_{iso_idx} = {alpha_eq_expr}',
+                        f'        _alpha_rev_{iso_idx} = _alpha_fwd_{iso_idx} / np.maximum(_alpha_eq_{iso_idx}, 1e-30)',
+                        f'        _coeff_fwd_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
+                        f'            _iso_fwd_base_{iso_idx}, getattr(c, "{iso_master_parent}"), getattr(c, "{iso_master}"), _alpha_fwd_{iso_idx}, eps=1e-30',
+                        '        )',
+                        '        add_coupled_reaction(',
+                        '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+                        f'            master_species={{"{iso_master}": {iso_master_coeff}}},',
+                        f'            reactants={iso_other_reactants},',
+                        f'            products={iso_products},',
+                        f'            coeff_master=_coeff_fwd_iso_{iso_idx}, rate_master=_coeff_fwd_iso_{iso_idx} * getattr(c, "{iso_master}"),',
+                        f'            has_solid=has_solid, reaction_name="{iso_rxn_name}_fwd",',
+                        f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
+                        '        )',
+                    ])
+                    # Reverse flux from product -> reactant
+                    if iso_products:
+                        prod_iso_sp, prod_iso_coeff = next(iter(iso_products.items()))
+                        prod_bulk_sp = next(
+                            (b for b, i in iso_sp_map.items() if i == prod_iso_sp), prod_iso_sp
+                        )
+                        rev_products = {iso_master: iso_master_coeff}
+                        rev_products.update(iso_other_reactants)
+                        rev_other_reactants = {
+                            k_p: v_p for k_p, v_p in iso_products.items() if k_p != prod_iso_sp
+                        }
+                        lines.extend([
+                            f'        _rate_rev_bulk_{iso_idx} = _rate_fwd * (1.0 - _F_T)',
+                            f'        _iso_rev_base_{iso_idx} = (_rate_rev_bulk_{iso_idx} * ({prod_iso_coeff} / {ref_coeff})) / np.maximum(getattr(c, "{prod_bulk_sp}"), 1e-30)',
+                            f'        _coeff_rev_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
+                            f'            _iso_rev_base_{iso_idx}, getattr(c, "{prod_bulk_sp}"), getattr(c, "{prod_iso_sp}"), _alpha_rev_{iso_idx}, eps=1e-30',
+                            '        )',
+                            '        add_coupled_reaction(',
+                            '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+                            f'            master_species={{"{prod_iso_sp}": {prod_iso_coeff}}},',
+                            f'            reactants={rev_other_reactants},',
+                            f'            products={rev_products},',
+                            f'            coeff_master=_coeff_rev_iso_{iso_idx}, rate_master=_coeff_rev_iso_{iso_idx} * getattr(c, "{prod_iso_sp}"),',
+                            f'            has_solid=has_solid, reaction_name="{iso_rxn_name}_rev",',
+                            f'            ref_species="{prod_bulk_sp}", stoich_ref={prod_iso_coeff},',
+                            '        )',
+                        ])
+                else:
+                    # Standard unidirectional kinetic isotope fractionation gated by F_T
+                    lines.append(
+                        f'        _iso_base_{iso_idx} = _rate_net / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
+                    )
+                    if alpha_name is not None:
+                        raw_src = frac_key.split(" ")[0]
+                        src_sp = raw_src
+                        for b_sp, i_sp in iso_sp_map.items():
+                            if raw_src in (b_sp, i_sp):
+                                src_sp = b_sp
+                                break
+                        src_sp = self.validator.get_parent_species(src_sp)
+                        src_iso_sp = iso_sp_map.get(src_sp)
+                        alpha_expr = (
+                            f'1.0 + (getattr(mp, "{alpha_name}", 1.0) - 1.0) * lim.get("{lim_name}_explicit", lim.get("{lim_name}", 1.0))'
+                            if lim_name is not None
+                            else f'getattr(mp, "{alpha_name}", 1.0)'
+                        )
+                        lines.extend([
+                            f'        _alpha_{iso_idx} = {alpha_expr}',
+                            f'        coeff_master_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
+                            f'            _iso_base_{iso_idx}, getattr(c, "{src_sp}"), getattr(c, "{src_iso_sp}"), _alpha_{iso_idx}, eps=1e-30',
+                            '        )',
+                        ])
+                        coeff_var_name = f'coeff_master_iso_{iso_idx}'
+                    else:
+                        lines.append(f'        coeff_master_iso_{iso_idx} = _iso_base_{iso_idx}')
+                        coeff_var_name = f'coeff_master_iso_{iso_idx}'
+
+                    lines.extend([
+                        '        add_coupled_reaction(',
+                        '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+                        f'            master_species={{"{iso_master}": {iso_master_coeff}}},',
+                        f'            reactants={iso_other_reactants},',
+                        f'            products={iso_products},',
+                        f'            coeff_master={coeff_var_name}, rate_master={coeff_var_name} * getattr(c, "{iso_master}"),',
+                        f'            has_solid=has_solid, reaction_name="{iso_rxn_name}",',
+                        f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
+                        '        )',
+                    ])
+
+            # Reservoir exchange backfluxes (e.g. Wortmann et al. 2007 SO4 <-> H2O oxygen isotope exchange)
+            for ex_idx, ex in enumerate(res_bf):
+                b_sp = str(ex["bulk_species"])
+                i_sp = str(ex["iso_species"])
+                kappa = ex["kappa"]
+                kappa_expr = f'getattr(mp, "{kappa}", 0.0)' if isinstance(kappa, str) else str(float(kappa))
+                basis = str(ex.get("basis", "gross")).lower().strip()
+                rate_basis_var = "_rate_fwd" if basis == "gross" else "_rate_net"
+                if "f_eq_iso" in ex:
+                    feq = ex["f_eq_iso"]
+                    feq_expr = f'getattr(mp, "{feq}", 0.5)' if isinstance(feq, str) else str(float(feq))
+                    lines.append(f'        _feq_{ex_idx} = {feq_expr}')
+                else:
+                    # Compute equilibrium fraction from standard_ratio, reservoir_delta, and epsilon_eq / alpha_eq
+                    std_r = ex.get("standard_ratio", 2.0052e-3)
+                    std_r_expr = f'getattr(mp, "{std_r}", 2.0052e-3)' if isinstance(std_r, str) else str(float(std_r))
+                    res_d = ex.get("reservoir_delta", 0.0)
+                    res_d_expr = f'getattr(mp, "{res_d}", 0.0)' if isinstance(res_d, str) else str(float(res_d))
+                    if "alpha_eq" in ex:
+                        aeq = ex["alpha_eq"]
+                        aeq_expr = f'getattr(mp, "{aeq}", 1.0)' if isinstance(aeq, str) else str(float(aeq))
+                    else:
+                        eps_eq = ex.get("epsilon_eq", 25.0)
+                        eps_expr = f'getattr(mp, "{eps_eq}", 25.0)' if isinstance(eps_eq, str) else str(float(eps_eq))
+                        aeq_expr = f'(1.0 + ({eps_expr}) / 1000.0)'
+                    track_heavy = bool(ex.get("track_heavy", False))
+                    lines.extend([
+                        f'        _r_res_{ex_idx} = ({std_r_expr}) * (1.0 + ({res_d_expr}) / 1000.0)',
+                        f'        _r_eq_{ex_idx} = _r_res_{ex_idx} * ({aeq_expr})',
+                        f'        _feq_{ex_idx} = (_r_eq_{ex_idx} / (1.0 + _r_eq_{ex_idx}))' if track_heavy else f'        _feq_{ex_idx} = (1.0 / (1.0 + _r_eq_{ex_idx}))',
+                    ])
+
+                stoich_b = tr.transport_reactants.get(b_sp, tr.transport_products.get(b_sp, 1.0))
+                ex_has_solid = self.validator.get_species_phase(b_sp) in ("solid", "mixed")
+                lines.extend([
+                    f'        _b_ex_{ex_idx} = ({kappa_expr}) * ({rate_basis_var}) * ({stoich_b} / {ref_coeff})',
+                    '        apply_reservoir_isotope_exchange(',
+                    '            LHS=LHS, RATES=RATES, mp=mp,',
+                    f'            bulk_species="{b_sp}", iso_species="{i_sp}",',
+                    f'            c_bulk=getattr(c, "{b_sp}"), c_iso=getattr(c, "{i_sp}"),',
+                    f'            exchange_flux=_b_ex_{ex_idx}, f_eq_iso=_feq_{ex_idx},',
+                    f'            has_solid={ex_has_solid}, reaction_name="{r_name}_ex_{ex_idx}",',
                     '        )',
                 ])
 
@@ -2246,6 +2738,8 @@ class EquationSystemGenerator:
             cat = self.classify_reaction(r, self.validator)
             if cat.mechanism == "reversible_saturation":
                 code.extend(self._generate_reversible_saturation_fn(r, cat))
+            elif cat.mechanism == "bioenergetic":
+                code.extend(self._generate_bioenergetic_reaction_fn(r, cat))
             else:
                 code.extend(self._generate_kinetic_reaction_fn(r, cat))
 
@@ -2364,7 +2858,7 @@ class EquationSystemGenerator:
             cat = self.classify_reaction(r, self.validator)
             if cat.mechanism == "reversible_saturation":
                 code.extend(self._generate_reversible_saturation_jacobian(r, cat))
-            else:
+            elif cat.mechanism != "bioenergetic":
                 code.extend(self._generate_kinetic_reaction_jacobian(r, cat))
 
         code.extend([
@@ -2397,6 +2891,7 @@ class EquationSystemGenerator:
             '    calculate_fractionated_coeff_32,',
             '    partition_equilibrium_isotope,',
             '    partition_equilibrium_isotope_32,',
+            '    apply_reservoir_isotope_exchange,',
             '    compute_carbonate_speciation,',
             '    data_container,',
             ')',
