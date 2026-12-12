@@ -117,7 +117,7 @@ exclude = ["tests*", ".vscode*"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-mantis = ["examples/**/*"]
+mantis = ["examples/**/*", "data/**/*"]
 
 # Automatic version from git tags
 [tool.setuptools_scm]
