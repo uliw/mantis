@@ -445,12 +445,25 @@ def generate_simulation_report(
         inhibs = r_entry.get("inhibitors", [])
         lim_str = ", ".join(f"~{l}~" for l in lims) if lims else "None"
         inhib_str = ", ".join(f"~{i}~" for i in inhibs) if inhibs else "None"
-        table3_rows.append({
-            "Type": "Rate Law",
-            "Target / Reaction": f"~{r_name}~",
-            "Expression": f"k * [Substrates] * L({lim_str}) * I({inhib_str})",
-            "Notes": f"Limiters: {lim_str}; Inhibitors: {inhib_str}",
-        })
+        bio_cfg = r_entry.get("bioenergetics")
+        if isinstance(bio_cfg, dict):
+            biomass_sp = r_entry.get("biomass")
+            bio_pref = f" * [{biomass_sp}]" if biomass_sp else ""
+            chi_v = bio_cfg.get("chi", 1.0)
+            m_atp = bio_cfg.get("m_atp", 1.0)
+            table3_rows.append({
+                "Type": "Bioenergetic",
+                "Target / Reaction": f"~{r_name}~",
+                "Expression": f"V_max{bio_pref} * F_K({lim_str}) * F_T",
+                "Notes": f"Jin-Bethke (chi={chi_v}, m_ATP={m_atp}); Limiters: {lim_str}; Inhibitors: {inhib_str}",
+            })
+        else:
+            table3_rows.append({
+                "Type": "Rate Law",
+                "Target / Reaction": f"~{r_name}~",
+                "Expression": f"k * [Substrates] * L({lim_str}) * I({inhib_str})",
+                "Notes": f"Limiters: {lim_str}; Inhibitors: {inhib_str}",
+            })
     df_table3 = pd.DataFrame(table3_rows)
 
     # -------------------------------------------------------------------------
