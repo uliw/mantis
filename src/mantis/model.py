@@ -1357,7 +1357,129 @@ class DiageneticModel:
             if has_saturation:
                 return True, f"dynamic carbonate equilibrium coupled to mineral saturation ({sat_rxn_name})"
 
-        # 4. Otherwise, all speciation fractions are static scalars (fixed pH, constant Kd)
+        # 4. Inspect active limiters, bioenergetic reactions, and zero-order reactions
+        raw_limiters = getattr(self.mp, "limiters", {}) or {}
+        raw_reactions = getattr(self, "_raw_reactions", []) or []
+        for r in raw_reactions:
+            if not isinstance(r, dict):
+                continue
+            rname = r.get("reaction_name", "<unnamed>")
+            if r.get("bioenergetics") is not None:
+                return (
+                    True,
+                    f"bioenergetic reaction '{rname}' (Jin-Bethke thermodynamic coupling)",
+                )
+            if r.get("isotope_backflux") is not None:
+                return (
+                    True,
+                    f"reaction '{rname}' uses isotope_backflux coupling",
+                )
+        if isinstance(raw_limiters, dict) and raw_reactions:
+            nonlinear_funcs = {
+                "exp", "log", "log10", "log2", "log1p", "expm1",
+                "where", "tanh", "sinh", "cosh", "clip", "power", "pow",
+                "erf", "erfc",
+            }
+
+            def _extract_limiter_names(val: Any) -> list[str]:
+                names: list[str] = []
+                if isinstance(val, str):
+                    names.append(val)
+                elif isinstance(val, (list, tuple)):
+                    for item in val:
+                        if isinstance(item, str):
+                            names.append(item)
+                elif isinstance(val, dict):
+                    for item in val.values():
+                        if isinstance(item, str):
+                            names.append(item)
+                return names
+
+            def _resolve_limiter_key(name: str) -> str | None:
+                if name in raw_limiters:
+                    return name
+                for suffix in ("_implicit", "_explicit", "_inhibit", "_inhib"):
+                    if name.endswith(suffix):
+                        base = name[: -len(suffix)]
+                        if base in raw_limiters:
+                            return base
+                return None
+
+            def _inspect_limiter_expr(expr_src: str) -> tuple[set[str], set[str]]:
+                ref_species: set[str] = set()
+                nonlin_calls: set[str] = set()
+                try:
+                    tree = ast.parse(expr_src, mode="eval")
+                except SyntaxError:
+                    return ref_species, nonlin_calls
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id == "c"
+                    ):
+                        ref_species.add(node.attr)
+                    elif isinstance(node, ast.Call):
+                        fn_name = None
+                        if isinstance(node.func, ast.Name):
+                            fn_name = node.func.id
+                        elif isinstance(node.func, ast.Attribute):
+                            fn_name = node.func.attr
+                        if fn_name in nonlinear_funcs:
+                            nonlin_calls.add(fn_name)
+                return ref_species, nonlin_calls
+
+            inspected_cache: dict[str, tuple[set[str], set[str]]] = {}
+            for r in raw_reactions:
+                if not isinstance(r, dict):
+                    continue
+                rxn_lim_names = _extract_limiter_names(r.get("limiters")) + _extract_limiter_names(
+                    r.get("inhibitors")
+                )
+                rxn_order = r.get("reaction_order", r.get("order"))
+                if rxn_order is not None:
+                    is_zero_order = int(rxn_order) == 0
+                elif "reactants_in_rate" in r:
+                    is_zero_order = not bool(r["reactants_in_rate"])
+                elif "order_from_reactants" in r:
+                    is_zero_order = not bool(r["order_from_reactants"])
+                else:
+                    is_zero_order = False
+
+                zero_order_sp_lims: list[str] = []
+                for lname in rxn_lim_names:
+                    lkey = _resolve_limiter_key(lname)
+                    if lkey is None:
+                        continue
+                    if lkey not in inspected_cache:
+                        expr_val = raw_limiters.get(lkey, "")
+                        inspected_cache[lkey] = (
+                            _inspect_limiter_expr(expr_val)
+                            if isinstance(expr_val, str)
+                            else (set(), set())
+                        )
+                    ref_sp, nonlin_calls = inspected_cache[lkey]
+                    if len(ref_sp) >= 2:
+                        return (
+                            True,
+                            f"limiter '{lkey}' couples multiple species ({', '.join(sorted(ref_sp))})",
+                        )
+                    if ref_sp and nonlin_calls:
+                        return (
+                            True,
+                            f"non-linear limiter '{lkey}' applies {', '.join(sorted(nonlin_calls))} to species concentrations",
+                        )
+                    if is_zero_order and ref_sp:
+                        zero_order_sp_lims.append(lkey)
+
+                if zero_order_sp_lims:
+                    rname = r.get("reaction_name", "<unnamed>")
+                    return (
+                        True,
+                        f"zero-order reaction '{rname}' uses species-dependent limiter(s) ({', '.join(zero_order_sp_lims)})",
+                    )
+
+        # 5. Otherwise, all speciation fractions are static scalars (fixed pH, constant Kd)
         return False, "all speciation fractions are static scalars / uncoupled (analytical Jacobian is mathematically exact)"
 
     def _resolve_salinity_and_pressure(
@@ -1966,7 +2088,7 @@ class DiageneticModel:
                     self.p_dict["use_numerical_jacobian"] = True
                     self.mp.use_numerical_jacobian = True
                     print(
-                        f"\n[MANTIS] Coupled non-linear speciation detected ({reason}).\n"
+                        f"\n[MANTIS] Non-linear chemical coupling detected ({reason}).\n"
                         "         Automatically enabled vectorized finite-difference chemical Jacobian for exact cross-coupling.\n"
                     )
                 else:
@@ -2152,6 +2274,58 @@ class DiageneticModel:
                     # Dynamic fraction depends on spatially varying species not yet initialized;
                     # will be updated across grid by update_all_species during setup and solver steps.
                     pass
+
+        # Bioenergetic thermodynamics & activity coefficients (Jin-Bethke)
+        if any(isinstance(r, dict) and r.get("bioenergetics") is not None for r in getattr(self, "_raw_reactions", [])):
+            from mantis.activity import get_species_activity_factor, water_activity
+            from mantis.reaction_translator import SpeciesChemicalTable, translate_and_validate_reaction
+            from mantis.thermodynamics import ThermodynamicDatabase
+
+            thermo_file = self.p_dict.get("thermodynamics_file")
+            thermo_db = ThermodynamicDatabase(user_file=thermo_file)
+            sal_val = float(getattr(self.mp, "salinity", 0.0) or 0.0)
+            act_model = str(
+                self.p_dict.get("activity_model") or ("b_dot" if sal_val > 0.0 else "ideal")
+            ).lower().strip()
+            self.mp.activity_model = act_model
+            self.mp.dG_atp = float(self.p_dict.get("dG_atp", 45.0))
+            self.mp.water_activity = water_activity(sal_val)
+
+            temp_val = getattr(self.mp, "temp", 25.0)
+            press_val = getattr(self.mp, "pressure", 1.01325)
+            self.mp.bio_dGr0 = {}
+            self.mp.bio_activity_factors = {}
+
+            chem_tbl = SpeciesChemicalTable(species_defs, speciation_defs or {}, is_carbonate=is_carbonate)
+            for r in self._raw_reactions:
+                if not isinstance(r, dict) or r.get("bioenergetics") is None:
+                    continue
+                r_name = r.get("reaction_name", "rxn")
+                bio_cfg = r.get("bioenergetics") or {}
+                tr = translate_and_validate_reaction(r, chem_tbl)
+                if "dGr0" in bio_cfg and bio_cfg["dGr0"] is not None:
+                    self.mp.bio_dGr0[r_name] = float(bio_cfg["dGr0"])
+                else:
+                    self.mp.bio_dGr0[r_name] = thermo_db.compute_reaction_dGr0(
+                        reactants=tr.canonical_reactants,
+                        products=tr.canonical_products,
+                        temp_c=temp_val,
+                        pressure_bar=press_val,
+                        species_defs=species_defs,
+                        implied_h2o=tr.implied_h2o,
+                    )
+                for _c, sp_tok in list(tr.canonical_reactants) + list(tr.canonical_products):
+                    if sp_tok not in self.mp.bio_activity_factors:
+                        sp_entry = chem_tbl.entries.get(sp_tok)
+                        sp_phase = sp_entry.phase if sp_entry is not None else "liquid"
+                        self.mp.bio_activity_factors[sp_tok] = get_species_activity_factor(
+                            sp_tok,
+                            species_defs=species_defs,
+                            temp_c=temp_val,
+                            salinity_psu=sal_val,
+                            activity_model=act_model,
+                            phase=sp_phase,
+                        )
 
         # Register equilibrium isotope fractionation factors from speciation definitions
         if isinstance(speciation_defs, dict):
