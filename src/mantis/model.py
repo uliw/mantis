@@ -2298,7 +2298,7 @@ class DiageneticModel:
 
             chem_tbl = SpeciesChemicalTable(species_defs, speciation_defs or {}, is_carbonate=is_carbonate)
             for r in self._raw_reactions:
-                if not isinstance(r, dict) or r.get("bioenergetics") is None:
+                if r.get("bioenergetics") is None:
                     continue
                 r_name = r.get("reaction_name", "rxn")
                 bio_cfg = r.get("bioenergetics") or {}
