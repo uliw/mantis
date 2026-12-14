@@ -138,6 +138,29 @@ class isotopes(SpecConfig):
     kind = "isotopes"
 
 
+def _parse_dimension_inches(value):
+    """Parse a figure dimension (number or string like '5 in', '12 cm') into inches."""
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        s = value.strip().lower()
+        units = {
+            "inches": 1.0,
+            "inch": 1.0,
+            "in": 1.0,
+            "cm": 1.0 / 2.54,
+            "mm": 1.0 / 25.4,
+            "pts": 1.0 / 72.0,
+            "pt": 1.0 / 72.0,
+        }
+        for suffix, scale in units.items():
+            if s.endswith(suffix):
+                num_str = s[: -len(suffix)].strip()
+                return float(num_str) * scale
+        return float(s)
+    raise ValueError(f"Unsupported figure dimension: {value!r}")
+
+
 def plot(
     df,
     display_length,
@@ -230,6 +253,18 @@ def plot(
         fig_width = first_config.get("fig_width", first_config.get("plot_width", 12))
     elif fig_width is None:
         fig_width = 12
+    fig_width = _parse_dimension_inches(fig_width)
+
+    # Get figure height from top-level or first subplot
+    # Support both 'fig_height' and 'plot_height'
+    fig_height = plot_description.get("fig_height", plot_description.get("plot_height"))
+    if fig_height is None and valid_subplots:
+        first_config = list(valid_subplots.values())[0]
+        fig_height = first_config.get("fig_height", first_config.get("plot_height"))
+    if fig_height is None:
+        fig_height = 2 + 2 * n_subplots
+    else:
+        fig_height = _parse_dimension_inches(fig_height)
 
     # Calculate maximum number of right axes across all subplots
     max_right_axes = 0
@@ -247,7 +282,7 @@ def plot(
     fig_width += extra_right_axes * 0.83
 
     if fig_handle is None:
-        fig.set_size_inches(fig_width, 2 + 2 * n_subplots)
+        fig.set_size_inches(fig_width, fig_height)
 
     if title is not None:
         fig.suptitle(f"{title}", fontsize=16)
@@ -402,7 +437,7 @@ def plot(
         original_size = fig.get_size_inches()
 
         # Set figure size strictly for PDF output to ensure independence from GUI/handle state
-        fig.set_size_inches(fig_width, 2 + 2 * n_subplots)
+        fig.set_size_inches(fig_width, fig_height)
         if not is_constrained:
             fig.tight_layout()
         _finalize_broken_axes(fig)
@@ -1732,7 +1767,8 @@ def compile_declarative_layout(module, df, layout_path, measured_data_path=None)
     elif depth_lim is not None and isinstance(depth_lim, (list, tuple)) and len(depth_lim) == 2:
         depth_lim = tuple(depth_lim)
 
-    fig_width = getattr(module, "fig_width", 8)
+    fig_width = getattr(module, "fig_width", getattr(module, "plot_width", 8))
+    fig_height = getattr(module, "fig_height", getattr(module, "plot_height", None))
     xaxis = [df.z, "Depth [m]"]
 
     colormap_spec = getattr(module, "colormap", "default")
@@ -1941,6 +1977,10 @@ def compile_declarative_layout(module, df, layout_path, measured_data_path=None)
             f"Layout file '{layout_path}' must define at least one of "
             f"'liquid_species', 'solid_species', 'reaction_rates', 'isotopes', or 'plot_panels'."
         )
+
+    plt_desc["fig_width"] = fig_width
+    if fig_height is not None:
+        plt_desc["fig_height"] = fig_height
 
     return plt_desc
 
