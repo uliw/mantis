@@ -233,13 +233,17 @@ You can explicitly override this default for any reaction by specifying the `rea
 -   `"reaction_order": 2`: Explicit second-order mass action ($R = k \cdot [A] \cdot [B] \cdot \prod \text{limiters}$).
 
 
-### Defining the plot output
+## Defining the plot output
 
 Mantis provides a default plot output that can be adapted to a variety of layouts. Its basic structure requires that you define the x-axis scale,  as well as one or more panels. For each panel, you can create a one or more `liquid_species` objects, none or more  `solid_species` objects which allow for the mapping into weight percent, none or more `reaction_rates` objects that allow for the continuous display of negative and positive rates on a logarithmic scale, and isotope object, that allows for broken scales. These objects are then grouped into one or more vertical panels.
 
     #  ---- z-axis (Depth) Scale and Limits ----
     z_scale = "lin"  # Or "linear" / "lin" (default: "log")
     z_lim = (0, 1)  # (z_min, z_max) in meters (default for log: (1e-4, display_length))
+    
+    # optional overrides 
+    # fig_width = "6 in"
+    # fig_height = "4 in"
     
     # ----  concentration data panel  --- #
     liquid_species_1 = liquid_species({
@@ -282,7 +286,7 @@ Crucially, concentrations are defined **per unit volume of their respective phas
 -   **Depths and Transport**: Depth $z$ is in meters ($\text{m}$), time $t$ in seconds ($\text{s}$), and diffusion coefficients in $\text{m}^2/\text{s}$.
 
 
-#### Output Units
+### Output Units
 
 When the simulation completes or exports data (`<model_name>.csv`): 
 
@@ -304,7 +308,7 @@ To convert a solid concentration $C_{\text{solid}}$ ($\text{mmol/L of solid} = \
     c_fes_umol_g = solid_conc_to_umol_per_g(df.c_FeS, d=2.6)
 
 
-#### B. Converting to Dry Weight Percent ($\text{wt}\%$)
+### B. Converting to Dry Weight Percent ($\text{wt}\%$)
 
 To convert $C_{\text{solid}}$ to weight percent of dry sediment matrix given molecular weight $M_w$ ($\text{g/mol}$): $$\text{wt}\% = \frac{C_{\text{solid}} \cdot M_w}{\rho_{\text{sed}} \cdot 10^4}$$
 
