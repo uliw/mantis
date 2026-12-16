@@ -55,8 +55,9 @@ kinetic_constants: dict = {
     "FeS_sp": f"{1000.0 * 10.0 ** (-3.2)} mol/m^3",
     # kFeSpre = 0.2 * ds_rho = 0.52 mmol/cm^3/yr = 520 mol/(m^3 * yr)
     "FeS_isp": "520.0 mol/(m^3*year)",
-    # Reversible dissolution rate constant
-    "FeS_isd": "0.01 1/year",
+    # Reversible dissolution rate constant (set near zero to mirror Julia SimpleFe's
+    # precipitation-only FeS kinetics while avoiding a sharp Omega = 1 discontinuity)
+    "FeS_isd": "1e-6 1/year",
 
     # Dynamic proton concentration in mol/m^3 (pH = 7.5)
     "Hplus": f"{1000.0 * 10.0 ** (-7.5)} mol/m^3",

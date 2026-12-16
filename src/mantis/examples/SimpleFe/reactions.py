@@ -120,5 +120,6 @@ reactions: list[dict[str, Any]] = [
             "dissolution": "FeS_isd",
             "equilibrium": "FeS_sp",
         },
+        # "smooth_epsilon": 0.1, # 
     },
 ]
