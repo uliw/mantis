@@ -58,3 +58,4 @@ venv/
 docs/_build/
 docs/api/generated/
 *.png
+/AGENTS.md
