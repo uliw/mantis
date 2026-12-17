@@ -561,15 +561,15 @@ def capture_state(
     iso_stds = getattr(mp_params, "isotope_standards", {})
 
     if isinstance(species_defs, dict):
+        from mantis.chemistry import get_element_stoichiometry
+
         for base, meta in species_defs.items():
             iso_dict = meta.get("isotopes")
             if not iso_dict or not isinstance(iso_dict, dict):
                 continue
 
-            stoich = float(meta.get("stoichiometry", 1.0))
             if f"c_{base}" not in data:
                 continue
-            tot = data[f"c_{base}"] * stoich
 
             for iso, iso_ref in iso_dict.items():
                 if f"c_{iso}" not in data:
@@ -588,6 +588,9 @@ def capture_state(
                         f"[MANTIS ERROR] Standard '{iso_ref}' with a valid 'ratio' is not defined in isotope_standards in species.py."
                     )
                 std_ratio = float(iso_stds[std_key]["ratio"])
+                std_elem = iso_stds[std_key].get("element") if isinstance(iso_stds[std_key], dict) else None
+                stoich = get_element_stoichiometry(meta, std_elem or (iso_ref if isinstance(iso_ref, str) else None))
+                tot = data[f"c_{base}"] * stoich
                 thresh = diff_lib.get_species_delta_threshold(base, mp=mp_params, phi=phi_val)
                 delta_val = diff_lib.get_delta(tot, c_iso, std_ratio, threshold=thresh)
 
