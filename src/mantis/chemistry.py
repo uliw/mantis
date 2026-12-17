@@ -606,3 +606,38 @@ def validate_acid_base_family_ta(
                 )
 
     return first_z_ref, (zero_sp or first_sp)
+
+
+def get_element_stoichiometry(
+    meta: dict[str, Any] | None,
+    element: str | None = None,
+) -> float:
+    """Resolve the number of atoms of ``element`` per formula unit of a species.
+
+    Priority:
+    1. Explicit ``meta["stoichiometry"]`` (scalar float or per-element dict).
+    2. Parsed count of ``element`` from ``meta["formula"]`` (e.g. ``FeS2`` + ``"S"`` -> ``2.0``).
+    3. Fallback ``1.0``.
+    """
+    if not isinstance(meta, dict):
+        return 1.0
+
+    explicit = meta.get("stoichiometry")
+    if isinstance(explicit, dict):
+        if element and element in explicit and explicit[element] is not None:
+            return float(explicit[element])
+    elif explicit is not None:
+        return float(explicit)
+
+    raw_formula = meta.get("formula")
+    if element and isinstance(raw_formula, str) and raw_formula.strip():
+        try:
+            chem = parse_formula(raw_formula)
+            cnt = chem.elements.get(element)
+            if cnt is not None and cnt > 0.0:
+                return float(cnt)
+        except Exception:
+            pass
+
+    return 1.0
+
