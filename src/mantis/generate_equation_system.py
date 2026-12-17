@@ -39,6 +39,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from mantis.chemistry import get_element_stoichiometry
 from mantis.errors import (
     FilePathError,
     InputFileError,
@@ -1293,6 +1294,94 @@ class EquationSystemGenerator:
             canonical_name=canonical_name,
         )
 
+    def _deduplicate_iso_reactants(
+        self,
+        kinetic_r: list[tuple[float, str]],
+        iso_sp_map: dict[str, str],
+    ) -> list[tuple[float, str, str]]:
+        """Collect unique isotope-tracked kinetic reactants as ``(coeff, orig_sp, parent_sp)``."""
+        seen: set[str] = set()
+        cands: list[tuple[float, str, str]] = []
+        for coeff, sp in kinetic_r:
+            parent_sp = self.validator.get_parent_species(sp)
+            if parent_sp in iso_sp_map and parent_sp not in seen:
+                seen.add(parent_sp)
+                cands.append((coeff, sp, parent_sp))
+        return cands
+
+    def _compute_isotope_product_shares(
+        self,
+        tr: TranslatedReaction,
+        iso_sp_map: dict[str, str],
+        iso_elem: str,
+    ) -> dict[str, float]:
+        """Return atomic flux shares ``{prod_iso_sp: w_j}`` summing to 1.0 across isotope products."""
+        species_defs = getattr(self.validator, "species_defs", {})
+        prod_atoms: dict[str, float] = {}
+        for p_sp, t_coeff in tr.transport_products.items():
+            if p_sp in iso_sp_map:
+                n_e = get_element_stoichiometry(species_defs.get(p_sp), iso_elem or None)
+                prod_atoms[iso_sp_map[p_sp]] = float(t_coeff) * n_e
+        total_atoms = sum(prod_atoms.values())
+        if total_atoms <= 1e-30:
+            return {}
+        return {iso_p: atoms / total_atoms for iso_p, atoms in prod_atoms.items()}
+
+    def _match_pool_fractionation(
+        self,
+        iso_frac: dict[str, Any] | None,
+        iso_sp_map: dict[str, str],
+        pool_parent: str,
+        pool_iso: str,
+        allow_any_in_map: bool = False,
+    ) -> tuple[str | None, str | None, str]:
+        """Match an ``isotope_fractionation`` entry for a specific reactant pool.
+
+        Returns ``(alpha_name, lim_name, matched_src_parent)``.
+        """
+        if not iso_frac or not isinstance(iso_frac, dict):
+            return None, None, pool_parent
+
+        matched_entry: tuple[str, Any] | None = None
+        for f_key, f_val in iso_frac.items():
+            f_src = f_key.split(" ")[0]
+            f_src_parent = self.validator.get_parent_species(f_src)
+            if f_src in (pool_parent, pool_iso) or f_src_parent == pool_parent:
+                matched_entry = (f_key, f_val)
+                break
+
+        if matched_entry is None and allow_any_in_map:
+            for f_key, f_val in iso_frac.items():
+                f_src = f_key.split(" ")[0]
+                for b_sp, i_sp in iso_sp_map.items():
+                    if f_src in (b_sp, i_sp):
+                        matched_entry = (f_key, f_val)
+                        break
+                if matched_entry is not None:
+                    break
+
+        if matched_entry is None:
+            return None, None, pool_parent
+
+        frac_key, frac_val = matched_entry
+        alpha_name: str | None = None
+        lim_name: str | None = None
+        if isinstance(frac_val, (list, tuple)):
+            if len(frac_val) >= 1:
+                alpha_name = str(frac_val[0])
+                lim_name = str(frac_val[1]) if len(frac_val) >= 2 and frac_val[1] else None
+        elif frac_val is not None:
+            alpha_name = str(frac_val)
+
+        raw_src = frac_key.split(" ")[0]
+        src_sp = raw_src
+        for b_sp, i_sp in iso_sp_map.items():
+            if raw_src in (b_sp, i_sp):
+                src_sp = b_sp
+                break
+        src_sp = self.validator.get_parent_species(src_sp)
+        return alpha_name, lim_name, src_sp
+
     def _generate_kinetic_reaction_fn(self, r: dict[str, Any], cat: ReactionCategory) -> list[str]:
         r_name = r.get("reaction_name", "rxn")
         fn_name = f"rxn_{r_name}"
@@ -1436,112 +1525,102 @@ class EquationSystemGenerator:
         ])
 
         iso_sp_maps = self.validator.derive_isotope_species_maps(r)
-        if iso_sp_maps:
+        active_iso_maps = [
+            (iso_sp_map, self._deduplicate_iso_reactants(kinetic_r, iso_sp_map))
+            for iso_sp_map in iso_sp_maps
+        ]
+        active_iso_maps = [(m, cands) for m, cands in active_iso_maps if cands]
+        if active_iso_maps:
             lines.append('    if getattr(mp, "isotopes", False):')
-            for iso_idx, iso_sp_map in enumerate(iso_sp_maps):
-                # Prefer isotope-tracked reactant from transport_reactants/kinetic_r
-                iso_r_candidates = [
-                    (coeff, sp, self.validator.get_parent_species(sp))
-                    for coeff, sp in kinetic_r
-                    if self.validator.get_parent_species(sp) in iso_sp_map
-                ]
-                if not iso_r_candidates:
-                    continue
-                iso_master_coeff, iso_orig_sp, iso_master_parent = iso_r_candidates[0]
-                if iso_master_parent in tr.transport_reactants:
-                    iso_master_coeff = float(tr.transport_reactants[iso_master_parent])
-                iso_master = iso_sp_map[iso_master_parent]
+            species_defs = getattr(self.validator, "species_defs", {})
+            iso_frac = r.get("isotope_fractionation")
+            for iso_idx, (iso_sp_map, iso_r_candidates) in enumerate(active_iso_maps):
+                first_iso = iso_sp_map[iso_r_candidates[0][2]]
+                iso_elem = self.validator.get_species_element(first_iso) or ""
+                iso_suffix = f"_{iso_elem}" if len(iso_sp_maps) > 1 and iso_elem else ""
+                prod_shares = self._compute_isotope_product_shares(tr, iso_sp_map, iso_elem)
+                multi_pool = len(iso_r_candidates) > 1
 
-                # Build rate coefficient for the isotope reaction w.r.t iso_master_parent
-                iso_coeff_expr = 'k_num'
-                iso_spec = self.validator.get_speciation_factor_expr(iso_orig_sp)
-                if iso_spec:
-                    iso_coeff_expr += f' * {iso_spec}'
-                if rxn_order == 2:
-                    for _coeff, sp in kinetic_r:
-                        p_sp = self.validator.get_parent_species(sp)
-                        if p_sp != iso_master_parent:
-                            iso_coeff_expr += f' * {_kinetic_conc_term(sp)}'
-                for l_name in (r.get("limiters") or []):
-                    iso_coeff_expr += f' * _lim_{l_name}'
-                for i_name in (r.get("inhibitors") or []):
-                    iso_coeff_expr += f' * _inh_{i_name}'
-                if rxn_order == 0:
-                    iso_coeff_expr = f'({iso_coeff_expr}) / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
+                for pool_idx, (cand_coeff, iso_orig_sp, iso_master_parent) in enumerate(iso_r_candidates):
+                    iso_master_coeff = float(tr.transport_reactants.get(iso_master_parent, cand_coeff))
+                    iso_master = iso_sp_map[iso_master_parent]
+                    tag = f"{iso_idx}_{pool_idx}" if multi_pool else f"{iso_idx}"
 
-                iso_frac = r.get("isotope_fractionation")
-                matched_frac = None
-                if iso_frac:
-                    for f_key, f_val in iso_frac.items():
-                        f_src = f_key.split(" ")[0]
-                        for b_sp, i_sp in iso_sp_map.items():
-                            if f_src in (b_sp, i_sp):
-                                matched_frac = (f_key, f_val)
-                                break
-                        if matched_frac:
-                            break
+                    # Build rate coefficient for this isotope pool w.r.t iso_master_parent
+                    if rxn_order == 2:
+                        iso_coeff_expr = 'k_num'
+                        iso_orig_entry = self.validator.chem_table.entries.get(iso_orig_sp)
+                        if (
+                            iso_orig_entry is not None
+                            and iso_orig_entry.is_carbonate_subspecies
+                            and iso_master_parent == "DIC"
+                        ):
+                            iso_coeff_expr += f' * (getattr(c, "{iso_orig_sp}") / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30))'
+                        else:
+                            iso_spec = self.validator.get_speciation_factor_expr(iso_orig_sp)
+                            if iso_spec:
+                                iso_coeff_expr += f' * {iso_spec}'
+                        for _coeff, sp in kinetic_r:
+                            p_sp = self.validator.get_parent_species(sp)
+                            if p_sp != iso_master_parent:
+                                iso_coeff_expr += f' * {_kinetic_conc_term(sp)}'
+                        for l_name in (r.get("limiters") or []):
+                            iso_coeff_expr += f' * _lim_{l_name}'
+                        for i_name in (r.get("inhibitors") or []):
+                            iso_coeff_expr += f' * _inh_{i_name}'
+                    elif rxn_order == 1 and iso_master_parent == master_parent:
+                        iso_coeff_expr = 'coeff_master'
+                    else:
+                        iso_coeff_expr = f'rate_master / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
 
-                alpha_name: str | None = None
-                lim_name: str | None = None
-                frac_key = ""
-                if matched_frac:
-                    frac_key, frac_val = matched_frac
-                    if isinstance(frac_val, (list, tuple)):
-                        if len(frac_val) >= 1:
-                            alpha_name = str(frac_val[0])
-                            lim_name = str(frac_val[1]) if len(frac_val) >= 2 and frac_val[1] else None
-                    elif frac_val is not None:
-                        alpha_name = str(frac_val)
-
-                if alpha_name is not None:
-                    raw_src = frac_key.split(" ")[0]
-                    src_sp = raw_src
-                    for b_sp, i_sp in iso_sp_map.items():
-                        if raw_src in (b_sp, i_sp):
-                            src_sp = b_sp
-                            break
-                    src_sp = self.validator.get_parent_species(src_sp)
-                    src_iso_sp = iso_sp_map.get(src_sp)
-                    alpha_expr = (
-                        f'1.0 + (getattr(mp, "{alpha_name}", 1.0) - 1.0) * lim.get("{lim_name}_explicit", lim.get("{lim_name}", 1.0))'
-                        if lim_name is not None
-                        else f'getattr(mp, "{alpha_name}", 1.0)'
+                    alpha_name, lim_name, src_sp = self._match_pool_fractionation(
+                        iso_frac,
+                        iso_sp_map,
+                        iso_master_parent,
+                        iso_master,
+                        allow_any_in_map=not multi_pool,
                     )
+
+                    if alpha_name is not None:
+                        src_iso_sp = iso_sp_map.get(src_sp, iso_master)
+                        src_stoich = get_element_stoichiometry(
+                            species_defs.get(src_sp), iso_elem or None
+                        )
+                        alpha_expr = (
+                            f'1.0 + (getattr(mp, "{alpha_name}", 1.0) - 1.0) * lim.get("{lim_name}_explicit", lim.get("{lim_name}", 1.0))'
+                            if lim_name is not None
+                            else f'getattr(mp, "{alpha_name}", 1.0)'
+                        )
+                        stoich_arg = f", stoich={src_stoich}" if abs(src_stoich - 1.0) > 1e-9 else ""
+                        lines.extend([
+                            f'        _coeff_base_iso_{tag} = {iso_coeff_expr}',
+                            f'        _alpha_{tag} = {alpha_expr}',
+                            f'        coeff_master_iso_{tag} = calculate_fractionated_rate_coeff(',
+                            f'            _coeff_base_iso_{tag}, getattr(c, "{src_sp}"), getattr(c, "{src_iso_sp}"), _alpha_{tag}, eps=1e-30{stoich_arg}',
+                            '        )',
+                        ])
+                        coeff_var_name = f'coeff_master_iso_{tag}'
+                    else:
+                        lines.append(f'        coeff_master_iso_{tag} = {iso_coeff_expr}')
+                        coeff_var_name = f'coeff_master_iso_{tag}'
+
+                    iso_products = {
+                        prod_iso: iso_master_coeff * share
+                        for prod_iso, share in prod_shares.items()
+                    }
+                    pool_suffix = f"_{iso_master_parent}" if multi_pool else ""
+                    iso_rxn_name = f"{r_name}_iso{iso_suffix}{pool_suffix}"
                     lines.extend([
-                        f'        _coeff_base_iso_{iso_idx} = {iso_coeff_expr}',
-                        f'        _alpha_{iso_idx} = {alpha_expr}',
-                        f'        coeff_master_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
-                        f'            _coeff_base_iso_{iso_idx}, getattr(c, "{src_sp}"), getattr(c, "{src_iso_sp}"), _alpha_{iso_idx}, eps=1e-30',
+                        '        add_coupled_reaction(',
+                        '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+                        f'            master_species={{"{iso_master}": {iso_master_coeff}}},',
+                        '            reactants={},',
+                        f'            products={iso_products},',
+                        f'            coeff_master={coeff_var_name}, rate_master={coeff_var_name} * getattr(c, "{iso_master}"),',
+                        f'            has_solid=has_solid, reaction_name="{iso_rxn_name}",',
+                        f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
                         '        )',
                     ])
-                    coeff_var_name = f'coeff_master_iso_{iso_idx}'
-                else:
-                    lines.append(f'        coeff_master_iso_{iso_idx} = {iso_coeff_expr}')
-                    coeff_var_name = f'coeff_master_iso_{iso_idx}'
-
-                iso_other_reactants: dict[str, float] = {}
-                for p_sp, t_coeff in tr.transport_reactants.items():
-                    if p_sp != iso_master_parent and p_sp in iso_sp_map:
-                        iso_other_reactants[iso_sp_map[p_sp]] = t_coeff
-                iso_products: dict[str, float] = {}
-                for p_sp, t_coeff in tr.transport_products.items():
-                    if p_sp in iso_sp_map:
-                        iso_products[iso_sp_map[p_sp]] = t_coeff
-
-                iso_elem = self.validator.get_species_element(iso_master) or ""
-                iso_suffix = f"_{iso_elem}" if len(iso_sp_maps) > 1 and iso_elem else ""
-                iso_rxn_name = f"{r_name}_iso{iso_suffix}"
-                lines.extend([
-                    '        add_coupled_reaction(',
-                    '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
-                    f'            master_species={{"{iso_master}": {iso_master_coeff}}},',
-                    f'            reactants={iso_other_reactants},',
-                    f'            products={iso_products},',
-                    f'            coeff_master={coeff_var_name}, rate_master={coeff_var_name} * getattr(c, "{iso_master}"),',
-                    f'            has_solid=has_solid, reaction_name="{iso_rxn_name}",',
-                    f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
-                    '        )',
-                ])
 
         if r_name != fn_name:
             lines.append(f'{r_name} = {fn_name}')
@@ -1765,58 +1844,24 @@ class EquationSystemGenerator:
         res_bf = [b for b in bf_list if str(b.get("mode", "")).lower().strip() == "reservoir_exchange"]
 
         iso_sp_maps = self.validator.derive_isotope_species_maps(r)
-        if iso_sp_maps:
+        active_iso_maps = [
+            (iso_sp_map, self._deduplicate_iso_reactants(kinetic_r, iso_sp_map))
+            for iso_sp_map in iso_sp_maps
+        ]
+        active_iso_maps = [(m, cands) for m, cands in active_iso_maps if cands]
+        if active_iso_maps:
             lines.append('    if getattr(mp, "isotopes", False):')
-            for iso_idx, iso_sp_map in enumerate(iso_sp_maps):
-                iso_r_candidates = [
-                    (coeff, sp, self.validator.get_parent_species(sp))
-                    for coeff, sp in kinetic_r
-                    if self.validator.get_parent_species(sp) in iso_sp_map
-                ]
-                if not iso_r_candidates:
-                    continue
+            species_defs = getattr(self.validator, "species_defs", {})
+            iso_frac = r.get("isotope_fractionation")
+            for iso_idx, (iso_sp_map, iso_r_candidates) in enumerate(active_iso_maps):
                 iso_master_coeff, _iso_orig_sp, iso_master_parent = iso_r_candidates[0]
                 if iso_master_parent in tr.transport_reactants:
                     iso_master_coeff = float(tr.transport_reactants[iso_master_parent])
                 iso_master = iso_sp_map[iso_master_parent]
-
-                # Find matching isotope_fractionation entry
-                iso_frac = r.get("isotope_fractionation")
-                matched_frac = None
-                if iso_frac:
-                    for f_key, f_val in iso_frac.items():
-                        f_src = f_key.split(" ")[0]
-                        for b_sp, i_sp in iso_sp_map.items():
-                            if f_src in (b_sp, i_sp):
-                                matched_frac = (f_key, f_val)
-                                break
-                        if matched_frac:
-                            break
-
-                alpha_name: str | None = None
-                lim_name: str | None = None
-                frac_key = ""
-                if matched_frac:
-                    frac_key, frac_val = matched_frac
-                    if isinstance(frac_val, (list, tuple)):
-                        if len(frac_val) >= 1:
-                            alpha_name = str(frac_val[0])
-                            lim_name = str(frac_val[1]) if len(frac_val) >= 2 and frac_val[1] else None
-                    elif frac_val is not None:
-                        alpha_name = str(frac_val)
-
-                iso_other_reactants: dict[str, float] = {}
-                for p_sp, t_coeff in tr.transport_reactants.items():
-                    if p_sp != iso_master_parent and p_sp in iso_sp_map:
-                        iso_other_reactants[iso_sp_map[p_sp]] = t_coeff
-                iso_products: dict[str, float] = {}
-                for p_sp, t_coeff in tr.transport_products.items():
-                    if p_sp in iso_sp_map:
-                        iso_products[iso_sp_map[p_sp]] = t_coeff
-
                 iso_elem = self.validator.get_species_element(iso_master) or ""
                 iso_suffix = f"_{iso_elem}" if len(iso_sp_maps) > 1 and iso_elem else ""
-                iso_rxn_name = f"{r_name}_iso{iso_suffix}"
+                prod_shares = self._compute_isotope_product_shares(tr, iso_sp_map, iso_elem)
+                multi_pool = len(iso_r_candidates) > 1
 
                 # Check if reversible backflux applies to this isotope element/pair
                 matched_rev = None
@@ -1828,6 +1873,18 @@ class EquationSystemGenerator:
 
                 if matched_rev is not None:
                     # Holler et al. (2011) / Eckert et al. (2011) reversible forward + backward isotope fluxes
+                    alpha_name, lim_name, _src_sp = self._match_pool_fractionation(
+                        iso_frac, iso_sp_map, iso_master_parent, iso_master, allow_any_in_map=True
+                    )
+                    iso_other_reactants: dict[str, float] = {}
+                    for p_sp, t_coeff in tr.transport_reactants.items():
+                        if p_sp != iso_master_parent and p_sp in iso_sp_map:
+                            iso_other_reactants[iso_sp_map[p_sp]] = t_coeff
+                    iso_products = {
+                        prod_iso: iso_master_coeff * share
+                        for prod_iso, share in prod_shares.items()
+                    }
+                    iso_rxn_name = f"{r_name}_iso{iso_suffix}"
                     lines.append(
                         f'        _iso_fwd_base_{iso_idx} = _rate_fwd / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
                     )
@@ -1845,13 +1902,17 @@ class EquationSystemGenerator:
 
                     aeq = matched_rev["alpha_eq"]
                     alpha_eq_expr = f'getattr(mp, "{aeq}", 1.0)' if isinstance(aeq, str) else str(float(aeq))
+                    src_stoich = get_element_stoichiometry(
+                        species_defs.get(iso_master_parent), iso_elem or None
+                    )
+                    src_stoich_arg = f", stoich={src_stoich}" if abs(src_stoich - 1.0) > 1e-9 else ""
 
                     lines.extend([
                         f'        _alpha_fwd_{iso_idx} = {alpha_fwd_expr}',
                         f'        _alpha_eq_{iso_idx} = {alpha_eq_expr}',
                         f'        _alpha_rev_{iso_idx} = _alpha_fwd_{iso_idx} / np.maximum(_alpha_eq_{iso_idx}, 1e-30)',
                         f'        _coeff_fwd_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
-                        f'            _iso_fwd_base_{iso_idx}, getattr(c, "{iso_master_parent}"), getattr(c, "{iso_master}"), _alpha_fwd_{iso_idx}, eps=1e-30',
+                        f'            _iso_fwd_base_{iso_idx}, getattr(c, "{iso_master_parent}"), getattr(c, "{iso_master}"), _alpha_fwd_{iso_idx}, eps=1e-30{src_stoich_arg}',
                         '        )',
                         '        add_coupled_reaction(',
                         '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
@@ -1869,6 +1930,10 @@ class EquationSystemGenerator:
                         prod_bulk_sp = next(
                             (b for b, i in iso_sp_map.items() if i == prod_iso_sp), prod_iso_sp
                         )
+                        prod_stoich = get_element_stoichiometry(
+                            species_defs.get(prod_bulk_sp), iso_elem or None
+                        )
+                        prod_stoich_arg = f", stoich={prod_stoich}" if abs(prod_stoich - 1.0) > 1e-9 else ""
                         rev_products = {iso_master: iso_master_coeff}
                         rev_products.update(iso_other_reactants)
                         rev_other_reactants = {
@@ -1878,7 +1943,7 @@ class EquationSystemGenerator:
                             f'        _rate_rev_bulk_{iso_idx} = _rate_fwd * (1.0 - _F_T)',
                             f'        _iso_rev_base_{iso_idx} = (_rate_rev_bulk_{iso_idx} * ({prod_iso_coeff} / {ref_coeff})) / np.maximum(getattr(c, "{prod_bulk_sp}"), 1e-30)',
                             f'        _coeff_rev_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
-                            f'            _iso_rev_base_{iso_idx}, getattr(c, "{prod_bulk_sp}"), getattr(c, "{prod_iso_sp}"), _alpha_rev_{iso_idx}, eps=1e-30',
+                            f'            _iso_rev_base_{iso_idx}, getattr(c, "{prod_bulk_sp}"), getattr(c, "{prod_iso_sp}"), _alpha_rev_{iso_idx}, eps=1e-30{prod_stoich_arg}',
                             '        )',
                             '        add_coupled_reaction(',
                             '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
@@ -1891,46 +1956,60 @@ class EquationSystemGenerator:
                             '        )',
                         ])
                 else:
-                    # Standard unidirectional kinetic isotope fractionation gated by F_T
-                    lines.append(
-                        f'        _iso_base_{iso_idx} = _rate_net / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
-                    )
-                    if alpha_name is not None:
-                        raw_src = frac_key.split(" ")[0]
-                        src_sp = raw_src
-                        for b_sp, i_sp in iso_sp_map.items():
-                            if raw_src in (b_sp, i_sp):
-                                src_sp = b_sp
-                                break
-                        src_sp = self.validator.get_parent_species(src_sp)
-                        src_iso_sp = iso_sp_map.get(src_sp)
-                        alpha_expr = (
-                            f'1.0 + (getattr(mp, "{alpha_name}", 1.0) - 1.0) * lim.get("{lim_name}_explicit", lim.get("{lim_name}", 1.0))'
-                            if lim_name is not None
-                            else f'getattr(mp, "{alpha_name}", 1.0)'
+                    # Standard unidirectional kinetic isotope fractionation gated by F_T (supports multi-pool)
+                    for pool_idx, (cand_coeff, _orig_sp, pool_parent) in enumerate(iso_r_candidates):
+                        pool_coeff = float(tr.transport_reactants.get(pool_parent, cand_coeff))
+                        pool_iso = iso_sp_map[pool_parent]
+                        tag = f"{iso_idx}_{pool_idx}" if multi_pool else f"{iso_idx}"
+                        lines.append(
+                            f'        _iso_base_{tag} = _rate_net / np.maximum(getattr(c, "{pool_parent}"), 1e-30)'
                         )
+                        alpha_name, lim_name, src_sp = self._match_pool_fractionation(
+                            iso_frac,
+                            iso_sp_map,
+                            pool_parent,
+                            pool_iso,
+                            allow_any_in_map=not multi_pool,
+                        )
+                        if alpha_name is not None:
+                            src_iso_sp = iso_sp_map.get(src_sp, pool_iso)
+                            src_stoich = get_element_stoichiometry(
+                                species_defs.get(src_sp), iso_elem or None
+                            )
+                            stoich_arg = f", stoich={src_stoich}" if abs(src_stoich - 1.0) > 1e-9 else ""
+                            alpha_expr = (
+                                f'1.0 + (getattr(mp, "{alpha_name}", 1.0) - 1.0) * lim.get("{lim_name}_explicit", lim.get("{lim_name}", 1.0))'
+                                if lim_name is not None
+                                else f'getattr(mp, "{alpha_name}", 1.0)'
+                            )
+                            lines.extend([
+                                f'        _alpha_{tag} = {alpha_expr}',
+                                f'        coeff_master_iso_{tag} = calculate_fractionated_rate_coeff(',
+                                f'            _iso_base_{tag}, getattr(c, "{src_sp}"), getattr(c, "{src_iso_sp}"), _alpha_{tag}, eps=1e-30{stoich_arg}',
+                                '        )',
+                            ])
+                            coeff_var_name = f'coeff_master_iso_{tag}'
+                        else:
+                            lines.append(f'        coeff_master_iso_{tag} = _iso_base_{tag}')
+                            coeff_var_name = f'coeff_master_iso_{tag}'
+
+                        pool_products = {
+                            prod_iso: pool_coeff * share
+                            for prod_iso, share in prod_shares.items()
+                        }
+                        pool_suffix = f"_{pool_parent}" if multi_pool else ""
+                        iso_rxn_name = f"{r_name}_iso{iso_suffix}{pool_suffix}"
                         lines.extend([
-                            f'        _alpha_{iso_idx} = {alpha_expr}',
-                            f'        coeff_master_iso_{iso_idx} = calculate_fractionated_rate_coeff(',
-                            f'            _iso_base_{iso_idx}, getattr(c, "{src_sp}"), getattr(c, "{src_iso_sp}"), _alpha_{iso_idx}, eps=1e-30',
+                            '        add_coupled_reaction(',
+                            '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+                            f'            master_species={{"{pool_iso}": {pool_coeff}}},',
+                            '            reactants={},',
+                            f'            products={pool_products},',
+                            f'            coeff_master={coeff_var_name}, rate_master={coeff_var_name} * getattr(c, "{pool_iso}"),',
+                            f'            has_solid=has_solid, reaction_name="{iso_rxn_name}",',
+                            f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
                             '        )',
                         ])
-                        coeff_var_name = f'coeff_master_iso_{iso_idx}'
-                    else:
-                        lines.append(f'        coeff_master_iso_{iso_idx} = _iso_base_{iso_idx}')
-                        coeff_var_name = f'coeff_master_iso_{iso_idx}'
-
-                    lines.extend([
-                        '        add_coupled_reaction(',
-                        '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
-                        f'            master_species={{"{iso_master}": {iso_master_coeff}}},',
-                        f'            reactants={iso_other_reactants},',
-                        f'            products={iso_products},',
-                        f'            coeff_master={coeff_var_name}, rate_master={coeff_var_name} * getattr(c, "{iso_master}"),',
-                        f'            has_solid=has_solid, reaction_name="{iso_rxn_name}",',
-                        f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
-                        '        )',
-                    ])
 
             # Reservoir exchange backfluxes (e.g. Wortmann et al. 2007 SO4 <-> H2O oxygen isotope exchange)
             for ex_idx, ex in enumerate(res_bf):
@@ -2679,47 +2758,52 @@ class EquationSystemGenerator:
             for p_tgt, coeff_p in transport_p_list:
                 lines.append(f'        J[:, idx["{p_tgt}"], idx["{diff_p}"]] += {coeff_p} * {d_var}')
 
-            # Companion isotopes (e.g. 32S, 13C, 15N)
+            # Companion isotopes (e.g. 32S, 13C, 15N) — supports multi-pool and multi-atom species
             iso_sp_maps = self.validator.derive_isotope_species_maps(r)
+            species_defs_j = getattr(self.validator, "species_defs", {})
             for iso_sp_map in iso_sp_maps:
-                iso_r_candidates = [
-                    (c, s, self.validator.get_parent_species(s))
-                    for c, s in kinetic_r
-                    if self.validator.get_parent_species(s) in iso_sp_map
-                ]
-                if iso_r_candidates:
-                    iso_master_parent = iso_r_candidates[0][2]
-                    iso_master = iso_sp_map[iso_master_parent]
-                    std_name, std_key, std_ratio = self.validator.get_isotope_standard_info(iso_master, iso_master_parent)
-                    f_iso_default = float(1.0 / (1.0 + std_ratio))
+                iso_r_candidates = self._deduplicate_iso_reactants(kinetic_r, iso_sp_map)
+                if not iso_r_candidates:
+                    continue
+                first_iso = iso_sp_map[iso_r_candidates[0][2]]
+                iso_elem = self.validator.get_species_element(first_iso) or ""
+                prod_shares = self._compute_isotope_product_shares(tr, iso_sp_map, iso_elem)
 
-                    if diff_p in iso_sp_map:
-                        diff_iso = iso_sp_map[diff_p]
-                        lines.append(f'        if "{diff_iso}" in idx and getattr(mp, "isotopes", False):')
-                        for r_tgt, coeff_r in transport_r_list:
-                            if r_tgt in iso_sp_map:
-                                r_tgt_iso = iso_sp_map[r_tgt]
-                                lines.append(f'            if "{r_tgt_iso}" in idx:')
-                                lines.append(f'                J[:, idx["{r_tgt_iso}"], idx["{diff_iso}"]] -= {coeff_r} * {d_var}')
-                        for p_tgt, coeff_p in transport_p_list:
-                            if p_tgt in iso_sp_map:
-                                p_tgt_iso = iso_sp_map[p_tgt]
-                                lines.append(f'            if "{p_tgt_iso}" in idx:')
-                                lines.append(f'                J[:, idx["{p_tgt_iso}"], idx["{diff_iso}"]] += {coeff_p} * {d_var}')
+                for cand_coeff, _orig_sp, pool_parent in iso_r_candidates:
+                    pool_coeff = float(tr.transport_reactants.get(pool_parent, cand_coeff))
+                    pool_iso = iso_sp_map[pool_parent]
+                    std_name, std_key, std_ratio = self.validator.get_isotope_standard_info(
+                        pool_iso, pool_parent
+                    )
+                    pool_stoich = get_element_stoichiometry(
+                        species_defs_j.get(pool_parent), iso_elem or None
+                    )
+                    f_iso_default = float(pool_stoich / (1.0 + std_ratio))
+                    clip_lo = float(0.5 * pool_stoich)
+                    clip_hi = float(1.5 * pool_stoich)
+
+                    if diff_p == pool_parent:
+                        lines.append(f'        if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
+                        lines.append(f'            J[:, idx["{pool_iso}"], idx["{pool_iso}"]] -= {pool_coeff} * {d_var}')
+                        for p_tgt_iso, share in prod_shares.items():
+                            lines.append(f'            if "{p_tgt_iso}" in idx:')
+                            lines.append(
+                                f'                J[:, idx["{p_tgt_iso}"], idx["{pool_iso}"]] += {pool_coeff * share} * {d_var}'
+                            )
                     else:
-                        lines.append(f'        if "{iso_master}" in idx and getattr(mp, "isotopes", False):')
-                        lines.append(f'            _c_{iso_master} = np.asarray(c["{iso_master}"].value if hasattr(c["{iso_master}"], "value") else c["{iso_master}"])')
-                        lines.append(f'            _f_iso = np.clip(np.where(c_{iso_master_parent} > 1e-12, _c_{iso_master} / (c_{iso_master_parent} + 1e-30), {f_iso_default}), 0.5, 1.5)')
-                        for r_tgt, coeff_r in transport_r_list:
-                            if r_tgt in iso_sp_map:
-                                r_tgt_iso = iso_sp_map[r_tgt]
-                                lines.append(f'            if "{r_tgt_iso}" in idx:')
-                                lines.append(f'                J[:, idx["{r_tgt_iso}"], idx["{diff_p}"]] -= {coeff_r} * {d_var} * _f_iso')
-                        for p_tgt, coeff_p in transport_p_list:
-                            if p_tgt in iso_sp_map:
-                                p_tgt_iso = iso_sp_map[p_tgt]
-                                lines.append(f'            if "{p_tgt_iso}" in idx:')
-                                lines.append(f'                J[:, idx["{p_tgt_iso}"], idx["{diff_p}"]] += {coeff_p} * {d_var} * _f_iso')
+                        lines.append(f'        if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
+                        lines.append(f'            _c_{pool_iso} = np.asarray(c["{pool_iso}"].value if hasattr(c["{pool_iso}"], "value") else c["{pool_iso}"])')
+                        lines.append(
+                            f'            _f_iso_{pool_iso} = np.clip(np.where(c_{pool_parent} > 1e-12, _c_{pool_iso} / (c_{pool_parent} + 1e-30), {f_iso_default}), {clip_lo}, {clip_hi})'
+                        )
+                        lines.append(
+                            f'            J[:, idx["{pool_iso}"], idx["{diff_p}"]] -= {pool_coeff} * {d_var} * _f_iso_{pool_iso}'
+                        )
+                        for p_tgt_iso, share in prod_shares.items():
+                            lines.append(f'            if "{p_tgt_iso}" in idx:')
+                            lines.append(
+                                f'                J[:, idx["{p_tgt_iso}"], idx["{diff_p}"]] += {pool_coeff * share} * {d_var} * _f_iso_{pool_iso}'
+                            )
 
         lines.append('')
         return lines
