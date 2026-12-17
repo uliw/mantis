@@ -1337,15 +1337,15 @@ def _save_data_to_disk(mp, c, k, species_list, z, D_mol, f_final):
     iso_stds = getattr(mp, "isotope_standards", {})
 
     if isinstance(species_defs, dict):
+        from mantis.chemistry import get_element_stoichiometry
+
         for base, meta in species_defs.items():
             iso_dict = meta.get("isotopes")
             if not iso_dict or not isinstance(iso_dict, dict):
                 continue
 
-            stoich = float(meta.get("stoichiometry", 1.0))
             if f"c_{base}" not in data:
                 continue
-            tot = data[f"c_{base}"] * stoich
 
             for iso, iso_ref in iso_dict.items():
                 if f"c_{iso}" not in data:
@@ -1364,6 +1364,9 @@ def _save_data_to_disk(mp, c, k, species_list, z, D_mol, f_final):
                         f"[MANTIS ERROR] Standard '{iso_ref}' with a valid 'ratio' is not defined in isotope_standards in species.py."
                     )
                 std_ratio = float(iso_stds[std_key]["ratio"])
+                std_elem = iso_stds[std_key].get("element") if isinstance(iso_stds[std_key], dict) else None
+                stoich = get_element_stoichiometry(meta, std_elem or (iso_ref if isinstance(iso_ref, str) else None))
+                tot = data[f"c_{base}"] * stoich
                 thresh = get_species_delta_threshold(base, mp=mp, phi=phi_val)
                 delta_val = get_delta(tot, c_iso, std_ratio, threshold=thresh)
 
@@ -2655,6 +2658,7 @@ def get_total_delta(
         std_arg = kwargs.get("isotope_standard", kwargs.get("isotope_standart", "S"))
 
     std_ratio = None
+    std_elem: str | None = None
     if isinstance(std_arg, (int, float, np.floating, np.integer)):
         std_ratio = float(std_arg)
     elif isinstance(std_arg, str):
@@ -2670,6 +2674,8 @@ def get_total_delta(
                     entry = iso_stds[std_arg]
                     if isinstance(entry, dict) and "ratio" in entry:
                         std_ratio = float(entry["ratio"])
+                        if isinstance(entry.get("element"), str):
+                            std_elem = entry["element"]
                     elif isinstance(entry, (int, float, np.floating, np.integer)):
                         std_ratio = float(entry)
                 else:
@@ -2677,6 +2683,8 @@ def get_total_delta(
                         if str(k_std).lower() == std_arg.lower() or (isinstance(entry, dict) and entry.get("element") == std_arg):
                             if isinstance(entry, dict) and "ratio" in entry:
                                 std_ratio = float(entry["ratio"])
+                                if isinstance(entry.get("element"), str):
+                                    std_elem = entry["element"]
                             elif isinstance(entry, (int, float, np.floating, np.integer)):
                                 std_ratio = float(entry)
                             break
@@ -2686,6 +2694,9 @@ def get_total_delta(
                     std_ratio = float(getattr(mp, std_arg))
                 elif std_arg.upper() in ("S", "VCDT") and hasattr(mp, "VCDT"):
                     std_ratio = float(mp.VCDT)
+                    std_elem = "S"
+        if std_elem is None and std_arg.upper() in ("S", "VCDT"):
+            std_elem = "S"
 
     if std_ratio is None:
         raise ValueError(
@@ -2810,9 +2821,13 @@ def get_total_delta(
         weight = f_s if is_solid else phi
 
         # 4. Stoichiometry:
-        # FeS2 has 2 sulfur atoms per molecule, so total S receives 2 * [FeS2].
-        # FeS2_32 is already tracked per single sulfur atom, so it receives 1 * [FeS2_32].
-        stoich = float(meta.get("stoichiometry", 2.0 if sp == "FeS2" else 1.0))
+        # Resolve element atom count from explicit stoichiometry or parsed chemical formula.
+        # Companion isotopes are tracked per single atom, so they receive 1 * [c_iso].
+        from mantis.chemistry import get_element_stoichiometry
+
+        stoich = get_element_stoichiometry(meta, std_elem)
+        if stoich == 1.0 and "stoichiometry" not in meta and "formula" not in meta and std_elem:
+            stoich = get_element_stoichiometry({"formula": sp}, std_elem)
 
         s_tot = s_tot + weight * stoich * c_base
         s_iso = s_iso + weight * 1.0 * c_iso
@@ -3122,14 +3137,21 @@ def add_coupled_reaction(
         couple_species(spec, stoich_norm, sign=1.0)
 
 
-def calculate_fractionated_rate_coeff(coeff_total, c_total, c_iso, alpha, eps=1e-20):
+def calculate_fractionated_rate_coeff(
+    coeff_total, c_total, c_iso, alpha, eps=1e-20, stoich: float = 1.0
+):
     """Calculate the fractionated isotope rate coefficient for any light/bulk isotope pair.
+
+    For multi-atom species (e.g. FeS2 with ``stoich=2.0`` S atoms per molecule),
+    ``c_iso`` is tracked per atom of the element so the atomic light fraction is
+    ``c_iso / (stoich * c_total)``.
     """
     c_tot_np = np.asarray(c_total)
     c_iso_np = np.asarray(c_iso)
+    eff_stoich = float(stoich) if stoich and stoich > 0.0 else 1.0
     valid = c_tot_np > 1e-12
     alpha_eff = np.where(valid, alpha, 1.0)
-    safe_tot = np.where(valid, c_tot_np, 1.0)
+    safe_tot = np.where(valid, c_tot_np * eff_stoich, 1.0)
     safe_iso = np.where(valid, c_iso_np, 1.0)
     ratio_iso = np.where(valid, safe_iso / safe_tot, 1.0)
     ratio_iso = np.clip(ratio_iso, 0.0, 1.0)
