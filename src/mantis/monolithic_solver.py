@@ -1812,7 +1812,8 @@ def _apply_server_updates(
         std_key = comp_meta.get("isotope_standard")
         if not parent_sp or not std_key:
             continue
-        stoich = float(species_defs.get(parent_sp, {}).get("stoichiometry", 1.0))
+        from mantis.chemistry import get_element_stoichiometry
+        stoich = get_element_stoichiometry(species_defs.get(parent_sp), comp_meta.get("element"))
 
         for side in ("top", "bot"):
             has_bulk = (parent_sp, side) in bulk_updates
