@@ -49,7 +49,9 @@ processes in geological simulations.
 """
 
 import ast
+from collections import deque
 from collections.abc import Sequence
+import re
 from typing import Any
 
 import numpy as np
@@ -3691,6 +3693,163 @@ def _set_c_field(c: Any, attr_name: str, arr_val: Any) -> None:
     setattr(c, attr_name, arr_val)
 
 
+_COMPILED_FRAC_CACHE: dict[str, Any] = {}
+
+
+def _compile_fraction_expr(expr: str) -> Any:
+    """Compile and cache a declarative speciation ``fraction`` expression."""
+    code = _COMPILED_FRAC_CACHE.get(expr)
+    if code is None:
+        code = compile(expr, "<speciation_fraction>", "eval")
+        _COMPILED_FRAC_CACHE[expr] = code
+    return code
+
+
+def _topological_sort_subspecies(
+    items: list[tuple[str, dict[str, Any]]],
+) -> list[tuple[str, dict[str, Any]]]:
+    """Order sub-species definitions so dependencies in ``fraction`` evaluate first."""
+    if len(items) <= 1:
+        return list(items)
+    name_to_idx: dict[str, int] = {sp_name: idx for idx, (sp_name, _) in enumerate(items)}
+    token_to_owner: dict[str, str] = {}
+    for sp_name, _ in items:
+        token_to_owner[sp_name] = sp_name
+        token_to_owner[f"{sp_name.lower()}_frac"] = sp_name
+
+    adj: list[list[int]] = [[] for _ in items]
+    indeg = [0] * len(items)
+    for idx, (sp_name, meta) in enumerate(items):
+        frac_expr = meta.get("fraction")
+        if not isinstance(frac_expr, str):
+            continue
+        deps_seen: set[int] = set()
+        for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", frac_expr):
+            owner = token_to_owner.get(tok)
+            if owner is not None and owner != sp_name:
+                dep_idx = name_to_idx[owner]
+                if dep_idx not in deps_seen:
+                    deps_seen.add(dep_idx)
+                    adj[dep_idx].append(idx)
+                    indeg[idx] += 1
+
+    q = deque(i for i, deg in enumerate(indeg) if deg == 0)
+    ordered_indices: list[int] = []
+    visited = [False] * len(items)
+    while q:
+        u = q.popleft()
+        visited[u] = True
+        ordered_indices.append(u)
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                q.append(v)
+
+    if len(ordered_indices) < len(items):
+        for i in range(len(items)):
+            if not visited[i]:
+                ordered_indices.append(i)
+    return [items[i] for i in ordered_indices]
+
+
+def _inject_speciation_constants(
+    target_ctx: dict[str, Any],
+    consts: Any,
+    b_side: str | None = None,
+) -> None:
+    """Populate constants (and derived ``K*`` from ``pK*``) into an eval context."""
+    if not isinstance(consts, dict):
+        return
+    for c_name, c_val in consts.items():
+        arr_c = np.asarray(c_val, dtype=np.float64)
+        if arr_c.ndim > 0 and b_side is not None and len(arr_c) > 0:
+            v_c: Any = float(arr_c[0] if b_side == "top" else arr_c[-1])
+        elif arr_c.ndim > 0:
+            v_c = arr_c
+        else:
+            v_c = float(arr_c)
+        target_ctx[c_name] = v_c
+        if isinstance(c_name, str) and c_name.startswith("pK"):
+            target_ctx[c_name[1:]] = 10.0 ** (-v_c)
+
+
+def _build_speciation_eval_ctx(
+    c: Any,
+    mp: Any,
+    species_defs: dict[str, Any] | None = None,
+    h_plus: np.ndarray | None = None,
+    ph_arr: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Build evaluation context for generic speciation ``fraction`` expressions."""
+    b_side = getattr(mp, "_boundary_side", None) if mp is not None else None
+
+    def _slice_if_boundary(val: Any) -> Any:
+        if b_side is not None and isinstance(val, np.ndarray) and val.ndim > 0 and len(val) > 0:
+            return float(val[0] if b_side == "top" else val[-1])
+        return val
+
+    phi_raw = getattr(mp, "phi", 0.8) if mp is not None else 0.8
+    phi_val = _slice_if_boundary(np.asarray(phi_raw.value if hasattr(phi_raw, "value") else phi_raw, dtype=np.float64))
+    dstopw = (1.0 - phi_val) / np.maximum(phi_val, 1e-6)
+
+    h_use: Any = None
+    ph_use: Any = None
+    if h_plus is not None:
+        h_use = h_plus
+        ph_use = ph_arr if ph_arr is not None else -np.log10(np.maximum(h_plus, 1e-14))
+    elif c is not None and hasattr(c, "pH"):
+        ph_use = _get_val_arr(c.pH)
+        h_use = 10.0 ** (-ph_use)
+    elif mp is not None and getattr(mp, "pH", None) is not None:
+        ph_use = _slice_if_boundary(np.asarray(mp.pH, dtype=np.float64))
+        h_use = 10.0 ** (-ph_use)
+
+    ctx: dict[str, Any] = {
+        "np": np,
+        "mp": mp,
+        "c": c,
+        "k": getattr(mp, "k", {}) if mp is not None else {},
+        "phi": phi_val,
+        "dstopw": dstopw,
+    }
+    if h_use is not None:
+        ctx["Hplus"] = h_use
+    if ph_use is not None:
+        ctx["pH"] = ph_use
+
+    if isinstance(species_defs, dict):
+        for s_k in species_defs:
+            if s_k not in ("Hplus", "pH"):
+                ctx.setdefault(s_k, 0.0)
+
+    if c is not None:
+        keys = c.keys() if isinstance(c, dict) else dir(c)
+        for s_name in keys:
+            s_str = str(s_name)
+            if s_str.startswith("_") or (s_str in ("Hplus", "pH") and s_str in ctx):
+                continue
+            v = c[s_name] if isinstance(c, dict) else getattr(c, s_name, None)
+            if v is not None:
+                if hasattr(v, "value"):
+                    ctx[s_str] = np.asarray(v.value, dtype=np.float64)
+                elif isinstance(v, (np.ndarray, float, int, np.floating, np.integer)):
+                    ctx[s_str] = np.asarray(v, dtype=np.float64)
+
+    if mp is not None:
+        attrs = mp.keys() if isinstance(mp, dict) else dir(mp)
+        for attr in attrs:
+            attr_str = str(attr)
+            if attr_str.startswith("_") or attr_str in ctx:
+                continue
+            v = mp[attr] if isinstance(mp, dict) else getattr(mp, attr, None)
+            if isinstance(v, bool):
+                continue
+            if isinstance(v, (float, int, np.floating, np.integer, np.ndarray)):
+                ctx[attr_str] = _slice_if_boundary(v)
+
+    return ctx
+
+
 def _eval_subspecies_fraction(
     mp: Any,
     meta: dict[str, Any],
@@ -3710,21 +3869,9 @@ def _eval_subspecies_fraction(
         "mp": mp,
     }
     b_side = getattr(mp, "_boundary_side", None)
-    consts = meta.get("constants")
-    if isinstance(consts, dict):
-        for c_name, c_val in consts.items():
-            arr_c = np.asarray(c_val, dtype=np.float64)
-            if arr_c.ndim > 0 and b_side is not None:
-                v_c: Any = float(arr_c[0] if b_side == "top" else arr_c[-1])
-            elif arr_c.ndim > 0:
-                v_c = arr_c
-            else:
-                v_c = float(arr_c)
-            frac_ctx[c_name] = v_c
-            if c_name.startswith("pK"):
-                frac_ctx[c_name[1:]] = 10.0 ** (-v_c)
+    _inject_speciation_constants(frac_ctx, meta.get("constants"), b_side)
     try:
-        return eval(str(frac_expr), frac_ctx)
+        return eval(_compile_fraction_expr(str(frac_expr)), frac_ctx)
     except Exception:
         return None
 
@@ -3760,22 +3907,33 @@ def _populate_acid_base_subspecies(
     mp: Any,
     h_plus: np.ndarray,
     species_defs: dict[str, Any],
+    seen: set[str] | None = None,
 ) -> None:
-    """Evaluate and store all declared ``acid_base`` / equilibrium sub-species and fractions."""
+    """Evaluate and store all declared ``acid_base`` sub-species and fractions."""
     ph_arr = -np.log10(np.maximum(h_plus, 1e-14))
     skip_names = {"Hplus", "OH", "CO3", "HCO3", "CO2", "H2CO3", "pH"}
-    seen: set[str] = set()
+    seen_set = seen if seen is not None else set()
 
     def _apply_sub(sp_name: str, meta: dict[str, Any]) -> None:
-        conc = _eval_speciated_subspecies_conc(c, mp, sp_name, meta, h_plus, ph_arr)
+        has_frac = meta.get("fraction") is not None
+        frac_val = _eval_subspecies_fraction(mp, meta, h_plus, ph_arr) if has_frac else None
+        if has_frac and frac_val is None:
+            return
+        if frac_val is not None:
+            setattr(c, f"{sp_name.lower()}_frac", frac_val)
+            setattr(mp, f"{sp_name.lower()}_frac", frac_val)
+        parent_raw = meta.get("alias_of") or meta.get("equilibrium_of")
+        conc: np.ndarray | None = None
+        if parent_raw:
+            parent_name = str(parent_raw).split(".", 1)[0]
+            if hasattr(c, parent_name):
+                parent_val = _get_val_arr(getattr(c, parent_name))
+                conc = np.asarray(parent_val * frac_val, dtype=np.float64) if frac_val is not None else parent_val
+        elif hasattr(c, sp_name):
+            conc = _get_val_arr(getattr(c, sp_name))
         if conc is not None:
             _set_c_field(c, sp_name, conc)
-            seen.add(sp_name)
-        if meta.get("fraction") is not None:
-            frac_val = _eval_subspecies_fraction(mp, meta, h_plus, ph_arr)
-            if frac_val is not None:
-                setattr(c, f"{sp_name.lower()}_frac", frac_val)
-                setattr(mp, f"{sp_name.lower()}_frac", frac_val)
+            seen_set.add(sp_name)
 
     speciation_defs = getattr(mp, "speciation", None) or {}
     if isinstance(speciation_defs, dict):
@@ -3786,38 +3944,118 @@ def _populate_acid_base_subspecies(
             if not isinstance(sub_sp, dict):
                 continue
             for sp_name, sp_meta in sub_sp.items():
-                if sp_name in skip_names or sp_name in seen:
+                if sp_name in skip_names or sp_name in seen_set:
                     continue
                 meta = species_defs.get(sp_name) if sp_name in species_defs else sp_meta
                 if isinstance(meta, dict):
                     _apply_sub(sp_name, meta)
 
+
+def _populate_complexation_subspecies(
+    c: Any,
+    mp: Any,
+    species_defs: dict[str, Any],
+    h_plus: np.ndarray | None = None,
+    seen: set[str] | None = None,
+) -> None:
+    """Evaluate and store any declarative ``complexation`` or general ``fraction`` sub-species."""
+    skip_names = {"Hplus", "OH", "CO3", "HCO3", "CO2", "H2CO3", "pH"}
+    seen_set = seen if seen is not None else set()
+
+    candidates: list[tuple[str, dict[str, Any]]] = []
+    candidate_names: set[str] = set()
+
+    speciation_defs = getattr(mp, "speciation", None) or {}
+    if isinstance(speciation_defs, dict):
+        for sys_cfg in speciation_defs.values():
+            if not isinstance(sys_cfg, dict):
+                continue
+            stype = str(sys_cfg.get("type", "")).lower()
+            if stype in ("carbonate_system", "carbonate", "acid_base", "partition"):
+                continue
+            sub_sp = sys_cfg.get("species", {})
+            if not isinstance(sub_sp, dict):
+                continue
+            for sp_name, sp_meta in sub_sp.items():
+                if sp_name in skip_names or sp_name in seen_set or sp_name in candidate_names:
+                    continue
+                meta = species_defs.get(sp_name) if sp_name in species_defs else sp_meta
+                if isinstance(meta, dict) and meta.get("fraction") is not None and "isotope_of" not in meta:
+                    candidates.append((sp_name, meta))
+                    candidate_names.add(sp_name)
+
     for sp_name, meta in species_defs.items():
-        if sp_name in skip_names or sp_name in seen or not isinstance(meta, dict):
+        if sp_name in skip_names or sp_name in seen_set or sp_name in candidate_names:
             continue
-        if "isotope_of" in meta:
+        if not isinstance(meta, dict) or "isotope_of" in meta:
             continue
-        if meta.get("equilibrium_of") and meta.get("fraction"):
-            _apply_sub(sp_name, meta)
+        if (meta.get("equilibrium_of") or meta.get("alias_of")) and meta.get("fraction") is not None:
+            candidates.append((sp_name, meta))
+            candidate_names.add(sp_name)
+
+    if not candidates:
+        return
+
+    ordered = _topological_sort_subspecies(candidates)
+    base_ctx = _build_speciation_eval_ctx(c, mp, species_defs=species_defs, h_plus=h_plus)
+    b_side = getattr(mp, "_boundary_side", None) if mp is not None else None
+
+    for sp_name, meta in ordered:
+        frac_expr = meta.get("fraction")
+        if frac_expr is None:
+            continue
+        if isinstance(frac_expr, (int, float)):
+            frac_val: Any = float(frac_expr)
+        else:
+            local_ctx = dict(base_ctx)
+            _inject_speciation_constants(local_ctx, meta.get("constants"), b_side)
+            try:
+                frac_val = eval(_compile_fraction_expr(str(frac_expr)), local_ctx)
+            except (NameError, LookupError, TypeError, ValueError, ZeroDivisionError):
+                frac_val = None
+        if frac_val is None:
+            continue
+
+        frac_arr = np.asarray(frac_val, dtype=np.float64)
+        frac_out: float | np.ndarray = float(frac_arr) if frac_arr.ndim == 0 else frac_arr
+        frac_key = f"{sp_name.lower()}_frac"
+        setattr(c, frac_key, frac_out)
+        setattr(mp, frac_key, frac_out)
+        base_ctx[frac_key] = frac_out
+
+        parent_raw = meta.get("alias_of") or meta.get("equilibrium_of")
+        if parent_raw:
+            parent_name = str(parent_raw).split(".", 1)[0]
+            if hasattr(c, parent_name):
+                parent_val = _get_val_arr(getattr(c, parent_name))
+                conc = np.asarray(parent_val * frac_out, dtype=np.float64)
+                _set_c_field(c, sp_name, conc)
+                base_ctx[sp_name] = conc
+        seen_set.add(sp_name)
 
 
 def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
-    """Evaluate acid-base sub-species for fixed-pH models without dynamic carbonate speciation."""
+    """Evaluate acid-base and complexation sub-species for non-carbonate models."""
     if getattr(mp, "is_carbonate", False) and hasattr(c, "TA") and hasattr(c, "DIC"):
         compute_carbonate_speciation(c, mp)
         return
     species_defs = getattr(mp, "species_defs", None) or {}
     if not species_defs:
         return
+    h_plus: np.ndarray | None = None
     if hasattr(c, "pH"):
         ph_arr = _get_val_arr(c.pH)
+        h_plus = np.maximum(10.0 ** (-ph_arr), 1e-14)
     else:
         ph_scalar = getattr(mp, "pH", None)
-        if ph_scalar is None:
-            return
-        ph_arr = np.asarray(ph_scalar, dtype=np.float64)
-    h_plus = np.maximum(10.0 ** (-ph_arr), 1e-14)
-    _populate_acid_base_subspecies(c, mp, h_plus, species_defs)
+        if ph_scalar is not None:
+            ph_arr = np.asarray(ph_scalar, dtype=np.float64)
+            h_plus = np.maximum(10.0 ** (-ph_arr), 1e-14)
+
+    seen_sub: set[str] = set()
+    if h_plus is not None:
+        _populate_acid_base_subspecies(c, mp, h_plus, species_defs, seen=seen_sub)
+    _populate_complexation_subspecies(c, mp, species_defs, h_plus=h_plus, seen=seen_sub)
 
 
 def compute_carbonate_speciation(c: Any, mp: Any) -> None:
@@ -3981,7 +4219,8 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
     _set_c_field(c, "ta_non_carb", ta_non_carb)
     _set_c_field(c, "ta_water", ta_water)
 
-    _populate_acid_base_subspecies(c, mp, h_plus, species_defs)
+    seen_sub: set[str] = set()
+    _populate_acid_base_subspecies(c, mp, h_plus, species_defs, seen=seen_sub)
 
     if "HS" not in species_defs:
         Ka1_H2S = 10.0 ** (-float(getattr(mp, "pKa1_H2S", 7.0)))
@@ -3990,37 +4229,7 @@ def compute_carbonate_speciation(c: Any, mp: Any) -> None:
         mp.hs_frac = c.hs_frac
         mp.h2s_frac = c.h2s_frac
 
-    # Account for iron speciation (FeHS+, inorganic complexes) and POC adsorption if configured
-    if hasattr(c, "Fe2_total") or hasattr(c, "Fe2_liq"):
-        enable_fe_spec = getattr(mp, "enable_iron_speciation", False) or hasattr(mp, "beta_FeHS")
-        if enable_fe_spec:
-            beta_FeHS = float(getattr(mp, "beta_FeHS", 251.1886))
-            beta_Cl = float(getattr(mp, "beta_Cl", 0.4292))
-            beta_SO4 = float(getattr(mp, "beta_SO4", 0.00912))
-            KFe_ads = float(getattr(mp, "KFe_ads", 0.001))
-
-            H2S_tot_raw = getattr(c, "H2S_tot", 0.0)
-            H2S_tot_val = np.asarray(getattr(H2S_tot_raw, "value", H2S_tot_raw) if H2S_tot_raw is not None else 0.0, dtype=np.float64)
-            hs_pw = H2S_tot_val * c.hs_frac
-
-            so4_raw = getattr(c, "SO4", 0.0)
-            so4_val = np.asarray(getattr(so4_raw, "value", so4_raw) if so4_raw is not None else 0.0, dtype=np.float64)
-
-            poc_raw = getattr(c, "POC", 0.0)
-            poc_val = np.asarray(getattr(poc_raw, "value", poc_raw) if poc_raw is not None else 0.0, dtype=np.float64)
-
-            phi_raw = getattr(mp, "phi", 0.8)
-            phi_val = np.asarray(getattr(phi_raw, "value", phi_raw) if phi_raw is not None else 0.8, dtype=np.float64)
-            dstopw = (1.0 - phi_val) / np.maximum(phi_val, 1e-6)
-
-            ads_factor = 1.0 + KFe_ads * poc_val * dstopw
-            spec_factor = 1.0 + beta_Cl + beta_SO4 * so4_val + beta_FeHS * hs_pw
-            fe_denom = ads_factor * spec_factor
-
-            c.fe2_dis_frac = 1.0 / np.maximum(ads_factor, 1e-12)
-            mp.fe2_dis_frac = c.fe2_dis_frac
-            c.fe2_liq_frac = 1.0 / np.maximum(fe_denom, 1e-12)
-            mp.fe2_liq_frac = c.fe2_liq_frac
+    _populate_complexation_subspecies(c, mp, species_defs, h_plus=h_plus, seen=seen_sub)
 
 
 def evaluate_boundary_speciation(
@@ -4047,7 +4256,7 @@ def evaluate_boundary_speciation(
     mp_b.water_ionization = getattr(mp, "water_ionization", True)
     mp_b._boundary_side = side
 
-    for k_attr in ("K1_carb", "K2_carb", "Kw_carb", "rho_sw_carb"):
+    for k_attr in ("K1_carb", "K2_carb", "Kw_carb", "rho_sw_carb", "phi"):
         k_raw = getattr(mp, k_attr, None)
         if k_raw is not None:
             k_arr = np.asarray(k_raw, dtype=np.float64)
@@ -4055,6 +4264,23 @@ def evaluate_boundary_speciation(
                 setattr(mp_b, k_attr, float(k_arr[0] if side == "top" else k_arr[-1]))
             else:
                 setattr(mp_b, k_attr, float(k_arr))
+
+    if hasattr(mp, "k"):
+        mp_b.k = getattr(mp, "k")
+
+    if isinstance(mp_b.speciation, dict):
+        for sys_cfg in mp_b.speciation.values():
+            if not isinstance(sys_cfg, dict):
+                continue
+            consts = sys_cfg.get("constants")
+            if isinstance(consts, dict):
+                for c_name, c_val in consts.items():
+                    if isinstance(c_val, (float, int, np.floating, np.integer, np.ndarray)):
+                        c_arr = np.asarray(c_val, dtype=np.float64)
+                        if c_arr.ndim > 0 and len(c_arr) > 0:
+                            setattr(mp_b, c_name, float(c_arr[0] if side == "top" else c_arr[-1]))
+                        else:
+                            setattr(mp_b, c_name, float(c_arr))
 
     for sp_name, props in (bc_map or {}).items():
         if not isinstance(props, dict):
@@ -4398,22 +4624,39 @@ def update_all_species(c: Any, mp: Any) -> None:
             return np.asarray(obj.value, dtype=np.float64)
         return np.asarray(obj, dtype=np.float64)
 
-    # 1. Update carbonate system speciation if DIC and TA are present
-    if hasattr(c, "TA") and hasattr(c, "DIC"):
+    # 1. Update carbonate or acid-base/complexation speciation
+    if hasattr(c, "TA") and hasattr(c, "DIC") and getattr(mp, "is_carbonate", False):
         compute_carbonate_speciation(c, mp)
+    else:
+        evaluate_acid_base_speciation(c, mp)
 
     # 1b. Update dynamic mixed-phase dissolved/sorbed fractions & companion f_dis
     evaluate_mixed_phase_fractions(c, mp, update_mp=True)
 
     # 2. Setup evaluation context for equilibrium and partition fractions
     eval_ctx = _build_mixed_eval_ctx(c, mp)
-    phi_val = eval_ctx["phi"]
+
+    # Order non-isotope species (topologically sorted by fraction dependencies) before isotope companions
+    non_iso_items = [
+        (sp_n, sp_m) for sp_n, sp_m in species_defs.items()
+        if isinstance(sp_m, dict) and "isotope_of" not in sp_m
+    ]
+    non_iso_frac = _topological_sort_subspecies(
+        [(sp_n, sp_m) for sp_n, sp_m in non_iso_items if sp_m.get("fraction") is not None]
+    )
+    non_iso_rest = [(sp_n, sp_m) for sp_n, sp_m in non_iso_items if sp_m.get("fraction") is None]
+    iso_items = [
+        (sp_n, sp_m) for sp_n, sp_m in species_defs.items()
+        if isinstance(sp_m, dict) and "isotope_of" in sp_m
+    ]
+    ordered_species = non_iso_frac + non_iso_rest + iso_items
 
     # Evaluate dynamic / equilibrium species
-    for sp_name, meta in species_defs.items():
-        if not isinstance(meta, dict):
+    is_carb_active = bool(getattr(mp, "is_carbonate", False) and hasattr(c, "TA") and hasattr(c, "DIC"))
+    carb_builtins = {"Hplus", "OH", "CO3", "HCO3", "CO2", "H2CO3", "pH"}
+    for sp_name, meta in ordered_species:
+        if is_carb_active and sp_name in carb_builtins and meta.get("fraction") is None:
             continue
-
         parent_raw = meta.get("alias_of") or meta.get("equilibrium_of")
         if parent_raw:
             parts = str(parent_raw).split(".", 1)
@@ -4424,25 +4667,22 @@ def update_all_species(c: Any, mp: Any) -> None:
                 parent_val = get_v(getattr(c, parent_name))
                 child_val = None
 
-                if sp_name == "Fe2_liq" and hasattr(mp, "fe2_liq_frac"):
-                    child_val = parent_val * np.asarray(mp.fe2_liq_frac, dtype=np.float64)
-                elif sp_name in ("Fe2_dis", "Fe2_dissolved") and hasattr(c, "POC") and meta.get("fraction") is None:
-                    poc_arr = get_v(c.POC)
-                    dstopw = (1.0 - phi_val) / np.maximum(phi_val, 1e-6)
-                    k_ads = float(getattr(mp, "KFe_ads", 0.001))
-                    ads_fac = 1.0 + k_ads * poc_arr * dstopw
-                    child_val = parent_val / ads_fac
-                elif meta.get("fraction") is not None:
-                    frac_ctx = dict(eval_ctx)
-                    if "constants" in meta and isinstance(meta["constants"], dict):
-                        for c_name, c_val in meta["constants"].items():
-                            frac_ctx[c_name] = float(c_val)
-                            if c_name.startswith("pK"):
-                                base_c = c_name[1:]
-                                frac_ctx[base_c] = 10.0 ** (-float(c_val))
+                if meta.get("fraction") is not None:
                     frac_expr = meta["fraction"]
-                    frac_val = eval(frac_expr, frac_ctx)
+                    if isinstance(frac_expr, (int, float)):
+                        frac_val: Any = float(frac_expr)
+                    else:
+                        frac_ctx = dict(eval_ctx)
+                        _inject_speciation_constants(frac_ctx, meta.get("constants"))
+                        frac_val = eval(_compile_fraction_expr(str(frac_expr)), frac_ctx)
                     child_val = parent_val * frac_val
+                    if "isotope_of" not in meta:
+                        frac_arr = np.asarray(frac_val, dtype=np.float64)
+                        frac_out: float | np.ndarray = float(frac_arr) if frac_arr.ndim == 0 else frac_arr
+                        frac_key = f"{sp_name.lower()}_frac"
+                        setattr(c, frac_key, frac_out)
+                        setattr(mp, frac_key, frac_out)
+                        eval_ctx[frac_key] = frac_out
 
                 elif subphase is not None:
                     attr_name = f"{parent_name}_{subphase}"
@@ -4489,6 +4729,7 @@ def update_all_species(c: Any, mp: Any) -> None:
                         target[:] = child_val
                     else:
                         setattr(c, sp_name, child_val)
+                    eval_ctx[sp_name] = np.asarray(child_val, dtype=np.float64)
 
         elif not meta.get("include", True) and hasattr(c, sp_name):
             # Non-transported diagnostic species with constant top boundary (e.g. Ca2)
