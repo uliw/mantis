@@ -154,6 +154,38 @@ Since a species can have more than one isotope system (e.g., sulfate has sulfur 
         },
 #+END_SRC
 
+*** Multi-Atom Species and Multi-Pool Isotope Reactions
+MANTIS tracks every light-isotope companion per *atom* of the tracked element (e.g., \(\text{mol }\ce{^{32}S} \cdot \text{m}^{-3}_{\text{phase}}\)). For species containing multiple atoms of a tracked element per formula unit—such as pyrite (\(\ce{FeS2}\), 2 sulfur atoms) or thiosulfate (\(\ce{S2O3^{2-}}\), 2 sulfur atoms)—MANTIS automatically infers the per-element atom count \(n_E\) from the species' ~"formula"~ field when computing boundary conditions, initial conditions, \(\delta\)-values, and kinetic isotope fractionation. You can still override this explicitly via ~"stoichiometry": 2.0~ (or a per-element dict such as ~"stoichiometry": {"S": 1.0, "O": 4.0}~) in ~species.py~ if needed.
+
+When a single reaction combines multiple isotope-bearing reactant pools of the same element—for example, pyrite formation (\(\ce{FeS + HS^- + H^+ -> FeS2 + H2}\))—MANTIS automatically decomposes the isotope transfer into independent per-reactant fluxes, each carrying its own isotopic composition into the product pool(s) weighted by atomic stoichiometry:
+
+#+BEGIN_SRC jupyter-python
+# In species.py (each species declares only its own isotope companion):
+"FeS": {
+    "phase": "solid",
+    "include": True,
+    "formula": "FeS",
+    "isotopes": {"FeS_S32": "S"},
+    "bc_top": {"Robin": 0.0},
+},
+"FeS2": {
+    "phase": "solid",
+    "include": True,
+    "formula": "FeS2",          # n_S = 2 is inferred automatically
+    "isotopes": {"FeS2_S32": "S"},
+    "bc_top": {"Robin": 0.0},
+},
+
+# In reactions.py (isotope_species is derived automatically):
+{
+    "reaction_name": "Pyrite_precipitation",
+    "reaction": "FeS + HS- + H+ -> FeS2 + H2",
+    "k_value_name": "FeS2_HS",
+},
+#+END_SRC
+
+In this reaction, \(\ce{FeS}\) and \(\ce{HS^-}\) each contribute 1 mole of sulfur atoms with their own \(\delta^{34}\text{S}\) values (in \(\text{mUr}\)) to form 1 mole of \(\ce{FeS2}\) (2 moles of S), preserving exact \(\ce{^{32}S}\) mass balance and producing the exact 50/50 isotopic mix in newly formed pyrite.
+
 
 ** Sorption & Speciation
 Many reactive chemical species in marine sediments undergo rapid, reversible adsorption and desorption onto solid surfaces (such as particulate organic carbon, iron and manganese oxihydroxides, or clay minerals). Common examples include ferrous iron ($\text{Fe}^{2+}$), manganese ($\text{Mn}^{2+}$), and ammonium ($\text{NH}_4^+$).
