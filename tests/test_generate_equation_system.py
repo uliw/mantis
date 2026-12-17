@@ -605,5 +605,288 @@ def test_zero_order_reaction_rate_independent_of_reactant(tmp_path):
     assert rate_high_ca == pytest.approx(expected)
 
 
+def test_product_only_isotope_does_not_emit_empty_if_block(tmp_path: Path):
+    """Regression: a reaction whose product has isotopes but reactants do not must still compile."""
+    from mantis.generate_equation_system import EquationSystemGenerator
+
+    sp_file = tmp_path / "species.py"
+    sp_file.write_text(
+        """
+pH = 7.5
+isotope_standards = {
+    "d34S": {"element": "S", "standard": "VCDT", "ratio": 0.044162589, "unit": "mUr"},
+}
+species = {
+    "O2": {"phase": "liquid", "include": True, "formula": "O2", "bc_top": {"Dirichlet": 0.2}},
+    "SO4": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "SO4^2-",
+        "isotopes": {"SO4_S32": "S"},
+        "bc_top": {"Dirichlet": 28.0, "d34S": 21.0},
+    },
+    "Fe3": {"phase": "solid", "include": True, "formula": "FeOOH", "bc_top": {"Robin": 0.0}},
+    "FeS": {"phase": "solid", "include": True, "formula": "FeS", "bc_top": {"Robin": 0.0}},
+}
+""",
+        encoding="utf-8",
+    )
+    k_file = tmp_path / "constants.py"
+    k_file.write_text('kinetic_constants = {"FeS_O2": "1e7 cm^3/(umol*year)"}\n', encoding="utf-8")
+
+    validator = ReactionSystemValidator(species_path=sp_file, constants_path=k_file)
+    reactions = [
+        {
+            "reaction_name": "FeS_oxidation",
+            "reaction": "4 FeS + 9 O2 + 6 H2O -> 4 Fe3 + 4 SO4^2- + 8 H+",
+            "k_value_name": "FeS_O2",
+        },
+    ]
+    code = EquationSystemGenerator(reactions=reactions, validator=validator).generate_code()
+    compile(code, "<generated_product_only_iso>", "exec")
+    assert 'if getattr(mp, "isotopes", False):' not in code
+
+
+def test_get_element_stoichiometry_infers_from_formula_and_honors_override():
+    """Verify species-agnostic element stoichiometry resolution from formulas and explicit overrides."""
+    from mantis.chemistry import get_element_stoichiometry
+
+    assert get_element_stoichiometry({"formula": "FeS2"}, "S") == pytest.approx(2.0)
+    assert get_element_stoichiometry({"formula": "FeS2"}, "Fe") == pytest.approx(1.0)
+    assert get_element_stoichiometry({"formula": "Fe3O4"}, "Fe") == pytest.approx(3.0)
+    assert get_element_stoichiometry({"formula": "Fe3O4"}, "O") == pytest.approx(4.0)
+    assert get_element_stoichiometry({"formula": "S2O3^2-"}, "S") == pytest.approx(2.0)
+    assert get_element_stoichiometry({"formula": "FeS2", "stoichiometry": 3.0}, "S") == pytest.approx(3.0)
+    assert get_element_stoichiometry({"formula": "SO4^2-", "stoichiometry": {"S": 1.0, "O": 4.0}}, "O") == pytest.approx(4.0)
+    assert get_element_stoichiometry({}, "S") == pytest.approx(1.0)
+
+
+def test_multipool_isotope_mixing_and_jacobian(tmp_path: Path):
+    """Verify two-pool isotope reaction (FeS + HS- + H+ -> FeS2 + H2) conserves 32S, mixes 50/50, and matches FD Jacobian."""
+    import numpy as np
+    from mantis.diff_lib import data_container, get_delta, get_l_mass
+    from mantis.generate_equation_system import EquationSystemGenerator
+
+    sp_file = tmp_path / "species.py"
+    sp_file.write_text(
+        """
+pH = 7.5
+isotope_standards = {
+    "d34S": {"element": "S", "standard": "VCDT", "ratio": 0.044162589, "unit": "mUr"},
+}
+species = {
+    "H2S_tot": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "H2S",
+        "isotopes": {"H2S_S32": "S"},
+        "bc_top": {"Dirichlet": 0.0},
+    },
+    "FeS": {
+        "phase": "solid",
+        "include": True,
+        "formula": "FeS",
+        "isotopes": {"FeS_S32": "S"},
+        "bc_top": {"Robin": 0.0},
+    },
+    "FeS2": {
+        "phase": "solid",
+        "include": True,
+        "formula": "FeS2",
+        "isotopes": {"FeS2_S32": "S"},
+        "bc_top": {"Robin": 0.0},
+    },
+}
+speciation = {
+    "sulfide_acid_base": {
+        "type": "acid_base",
+        "primary": "H2S_tot",
+        "constants": {"pKa1": -99.0},
+        "species": {
+            "HS": {"phase": "liquid", "formula": "HS-", "fraction": "1.0", "include_in_TA": 1.0},
+            "H2S": {"phase": "liquid", "formula": "H2S", "fraction": "0.0"},
+        },
+    },
+}
+""",
+        encoding="utf-8",
+    )
+    k_file = tmp_path / "constants.py"
+    k_file.write_text('kinetic_constants = {"FeS2_HS": "1.0 l/(mol * s)"}\n', encoding="utf-8")
+
+    validator = ReactionSystemValidator(species_path=sp_file, constants_path=k_file)
+    reactions = [
+        {
+            "reaction_name": "Pyrite_precipitation",
+            "reaction": "FeS + HS- + H+ -> FeS2 + H2",
+            "k_value_name": "FeS2_HS",
+        },
+    ]
+    code = EquationSystemGenerator(reactions=reactions, validator=validator).generate_code()
+    ns: dict = {}
+    exec(compile(code, "<generated_multipool>", "exec"), ns)
+
+    vcdt = 0.044162589
+    c_fes = np.array([2.5, 4.0])
+    c_h2s = np.array([1.2, 0.8])
+    c_fes2 = np.array([0.5, 1.0])
+    # Distinct isotope deltas: FeS at -10 mUr, H2S_tot at -30 mUr
+    c_fes_32 = get_l_mass(c_fes, -10.0, vcdt)
+    c_h2s_32 = get_l_mass(c_h2s, -30.0, vcdt)
+    c_fes2_32 = get_l_mass(2.0 * c_fes2, -20.0, vcdt)
+
+    sp_order = ["H2S_tot", "FeS", "FeS2", "H2S_S32", "FeS_S32", "FeS2_S32"]
+    mp = data_container({
+        "phi": np.array([0.8, 0.7]),
+        "hs_frac": np.array([0.75, 0.5]),
+        "isotopes": True,
+        "species_list": sp_order,
+    })
+    k = data_container({"FeS2_HS": 3.5})
+
+    def _eval_rates(vec_map: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        c_obj = data_container(vec_map)
+        _, rates = ns["diagenetic_reactions"](mp, c_obj, k, lim={})
+        return {sp: np.asarray(rates[sp], dtype=np.float64) for sp in sp_order}
+
+    base_map = {
+        "H2S_tot": c_h2s,
+        "FeS": c_fes,
+        "FeS2": c_fes2,
+        "H2S_S32": c_h2s_32,
+        "FeS_S32": c_fes_32,
+        "FeS2_S32": c_fes2_32,
+    }
+    rates = _eval_rates(base_map)
+
+    # 1. Exact bulk mass balance and 32S atomic conservation
+    assert np.allclose(rates["FeS"], -rates["FeS2"])
+    assert np.allclose(rates["H2S_tot"], -rates["FeS2"])
+    assert np.allclose(rates["FeS_S32"] + rates["H2S_S32"] + rates["FeS2_S32"], 0.0, atol=1e-14)
+
+    # 2. Newly formed FeS2 carries the exact 50/50 isotopic mix of FeS (-10 mUr) and H2S (-30 mUr)
+    d34_product = get_delta(2.0 * rates["FeS2"], rates["FeS2_S32"], vcdt)
+    expected_mix = get_delta(
+        np.array([2.0]),
+        np.array([get_l_mass(1.0, -10.0, vcdt) + get_l_mass(1.0, -30.0, vcdt)]),
+        vcdt,
+    )[0]
+    assert np.allclose(d34_product, expected_mix, rtol=1e-12, atol=1e-12)
+
+    # 3. Analytical Jacobian matches finite-difference Jacobian to machine precision
+    J_ana = ns["compute_chemical_jacobian"](base_map, mp, k, sp_order)
+    eps = 1e-7
+    J_fd = np.zeros_like(J_ana)
+    for j_idx, sp_j in enumerate(sp_order):
+        pert = {k_sp: v.copy() for k_sp, v in base_map.items()}
+        pert[sp_j] = pert[sp_j] + eps
+        r_plus = _eval_rates(pert)
+        for i_idx, sp_i in enumerate(sp_order):
+            J_fd[:, i_idx, j_idx] = (r_plus[sp_i] - rates[sp_i]) / eps
+    assert np.allclose(J_ana, J_fd, rtol=1e-6, atol=1e-9)
+
+
+def test_multiatom_reactant_isotope_conservation_and_jacobian(tmp_path: Path):
+    """Verify multi-atom reactant (4 FeS2 + 15 O2 + 14 H2O -> 4 Fe3 + 8 SO4^2- + 16 H+) conserves 32S and matches FD Jacobian."""
+    import numpy as np
+    from mantis.diff_lib import data_container, get_delta, get_l_mass
+    from mantis.generate_equation_system import EquationSystemGenerator
+
+    sp_file = tmp_path / "species.py"
+    sp_file.write_text(
+        """
+pH = 7.5
+isotope_standards = {
+    "d34S": {"element": "S", "standard": "VCDT", "ratio": 0.044162589, "unit": "mUr"},
+}
+species = {
+    "O2": {"phase": "liquid", "include": True, "formula": "O2", "bc_top": {"Dirichlet": 0.2}},
+    "SO4": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "SO4^2-",
+        "isotopes": {"SO4_S32": "S"},
+        "bc_top": {"Dirichlet": 28.0, "d34S": 21.0},
+    },
+    "Fe3": {"phase": "solid", "include": True, "formula": "Fe(OH)3", "bc_top": {"Robin": 0.0}},
+    "FeS2": {
+        "phase": "solid",
+        "include": True,
+        "formula": "FeS2",
+        "isotopes": {"FeS2_S32": "S"},
+        "bc_top": {"Robin": 0.0},
+    },
+}
+""",
+        encoding="utf-8",
+    )
+    k_file = tmp_path / "constants.py"
+    k_file.write_text('kinetic_constants = {"FeS2_O2": "2.0 l/(mol * s)"}\n', encoding="utf-8")
+
+    validator = ReactionSystemValidator(species_path=sp_file, constants_path=k_file)
+    reactions = [
+        {
+            "reaction_name": "FeS2_oxidation",
+            "reaction": "4 FeS2 + 15 O2 + 14 H2O -> 4 Fe3 + 8 SO4^2- + 16 H+",
+            "k_value_name": "FeS2_O2",
+        },
+    ]
+    code = EquationSystemGenerator(reactions=reactions, validator=validator).generate_code()
+    ns: dict = {}
+    exec(compile(code, "<generated_multiatom>", "exec"), ns)
+
+    vcdt = 0.044162589
+    c_fes2 = np.array([3.0, 1.5])
+    c_o2 = np.array([0.2, 0.1])
+    c_so4 = np.array([28.0, 25.0])
+    c_fe3 = np.array([1.0, 1.0])
+    c_fes2_32 = get_l_mass(2.0 * c_fes2, -25.0, vcdt)
+    c_so4_32 = get_l_mass(c_so4, 21.0, vcdt)
+
+    sp_order = ["O2", "SO4", "Fe3", "FeS2", "SO4_S32", "FeS2_S32"]
+    mp = data_container({
+        "phi": np.array([0.8, 0.7]),
+        "isotopes": True,
+        "species_list": sp_order,
+    })
+    k = data_container({"FeS2_O2": 2.0})
+
+    def _eval_rates(vec_map: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+        c_obj = data_container(vec_map)
+        _, rates = ns["diagenetic_reactions"](mp, c_obj, k, lim={})
+        return {sp: np.asarray(rates[sp], dtype=np.float64) for sp in sp_order}
+
+    base_map = {
+        "O2": c_o2,
+        "SO4": c_so4,
+        "Fe3": c_fe3,
+        "FeS2": c_fes2,
+        "SO4_S32": c_so4_32,
+        "FeS2_S32": c_fes2_32,
+    }
+    rates = _eval_rates(base_map)
+
+    # Exact sulfur mass and 32S atomic conservation (2 mol S per mol FeS2 -> 8 mol SO4 per 4 mol FeS2)
+    assert np.allclose(rates["SO4"], -2.0 * rates["FeS2"])
+    assert np.allclose(rates["FeS2_S32"] + rates["SO4_S32"], 0.0, atol=1e-14)
+    # Produced SO4 carries the exact -25 mUr signature of FeS2
+    d34_prod_so4 = get_delta(rates["SO4"], rates["SO4_S32"], vcdt)
+    assert np.allclose(d34_prod_so4, -25.0, rtol=1e-12, atol=1e-12)
+
+    # Analytical Jacobian matches FD Jacobian (even with c_FeS2_S32 / c_FeS2 ~ 1.91 > 1.5!)
+    J_ana = ns["compute_chemical_jacobian"](base_map, mp, k, sp_order)
+    eps = 1e-7
+    J_fd = np.zeros_like(J_ana)
+    for j_idx, sp_j in enumerate(sp_order):
+        pert = {k_sp: v.copy() for k_sp, v in base_map.items()}
+        pert[sp_j] = pert[sp_j] + eps
+        r_plus = _eval_rates(pert)
+        for i_idx, sp_i in enumerate(sp_order):
+            J_fd[:, i_idx, j_idx] = (r_plus[sp_i] - rates[sp_i]) / eps
+    assert np.allclose(J_ana, J_fd, rtol=1e-6, atol=1e-9)
+
+
+
+
 
 
