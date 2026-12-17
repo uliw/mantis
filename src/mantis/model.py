@@ -45,6 +45,7 @@ from mantis.diff_lib import (
     VariableArray as CellVariable,
 )
 from mantis.diff_lib import (
+    _expression_is_state_dependent,
     check_peclet_numbers,
     compute_bio_irrigation_alpha,
     compute_exponential_db,
@@ -1272,6 +1273,28 @@ class DiageneticModel:
             return True, "coupled non-linear iron speciation (enable_iron_speciation/beta_FeHS)"
 
         # 2. Check speciation systems for cross-species dependencies
+        is_carb_cfg = (
+            getattr(self.mp, "is_carbonate", False)
+            or "carbonate_equilibrium_chemistry" in self.p_dict
+            or ("TA" in transport_species and "DIC" in transport_species)
+        )
+        has_rxns = len(getattr(self, "_raw_reactions", [])) > 0
+        sub_to_parents: dict[str, set[str]] = {}
+        for sp_k, sp_v in species_defs.items():
+            if not isinstance(sp_v, dict):
+                continue
+            parent_raw = sp_v.get("equilibrium_of") or sp_v.get("alias_of")
+            if parent_raw:
+                parent_name = str(parent_raw).split(".", 1)[0]
+                if parent_name in transport_species:
+                    sub_to_parents.setdefault(sp_k, set()).add(parent_name)
+                    sub_to_parents.setdefault(f"{sp_k.lower()}_frac", set()).add(parent_name)
+        if is_carb_cfg:
+            carb_parents = {"DIC", "TA"} & transport_species
+            if carb_parents:
+                for tok in ("pH", "Hplus", "OH", "CO2", "HCO3", "CO3"):
+                    sub_to_parents.setdefault(tok, set()).update(carb_parents)
+
         for sys_name, sys_cfg in speciation_defs.items():
             primary = sys_cfg.get("primary") or sys_cfg.get("parent")
             parent_names = set()
@@ -1289,17 +1312,16 @@ class DiageneticModel:
                     if isinstance(sp_v, dict):
                         frac_expr = sp_v.get("fraction", "")
                         if isinstance(frac_expr, str):
-                            for tsp in transport_species:
-                                if tsp not in parent_names and re.search(r'\b' + re.escape(tsp) + r'\b', frac_expr):
-                                    return True, f"speciation '{sys_name}.{sp_k}' dynamically couples transport species '{tsp}'"
+                            for tok in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", frac_expr):
+                                if tok in transport_species and (tok not in parent_names or has_rxns):
+                                    return True, f"speciation '{sys_name}.{sp_k}' dynamically couples transport species '{tok}'"
+                                dep_parents = sub_to_parents.get(tok)
+                                if dep_parents and ((dep_parents - parent_names) or (has_rxns and (dep_parents & parent_names))):
+                                    return True, f"speciation '{sys_name}.{sp_k}' dynamically couples '{tok}'"
 
             # Check phase partition fractions
             fractions = sys_cfg.get("fractions", {})
             if isinstance(fractions, dict):
-                is_carb_cfg = getattr(self.mp, "is_carbonate", False) or "carbonate_equilibrium_chemistry" in self.p_dict or (
-                    "TA" in transport_species and "DIC" in transport_species
-                )
-                has_rxns = len(getattr(self, "_raw_reactions", [])) > 0
                 for f_k, f_expr in fractions.items():
                     if isinstance(f_expr, str):
                         for tsp in transport_species:
@@ -1619,6 +1641,21 @@ class DiageneticModel:
 
         is_carbonate = carb_cfg is not None
         self.mp.is_carbonate = is_carbonate
+
+        has_dynamic_spec = False
+        for sys_cfg in speciation_defs.values():
+            if sys_cfg.get("type") == "complexation":
+                has_dynamic_spec = True
+                break
+        if not has_dynamic_spec:
+            for sp_meta in species_defs.values():
+                if not isinstance(sp_meta, dict) or "isotope_of" in sp_meta:
+                    continue
+                frac_expr = sp_meta.get("fraction")
+                if isinstance(frac_expr, str) and _expression_is_state_dependent(frac_expr, species_defs, mp=self.mp):
+                    has_dynamic_spec = True
+                    break
+        self.mp.has_dynamic_speciation = has_dynamic_spec
         if "species_resolved_diffusion" in self.p_dict:
             self.mp.species_resolved_diffusion = bool(self.p_dict["species_resolved_diffusion"])
         elif isinstance(carb_cfg, dict) and "species_resolved_diffusion" in carb_cfg:
