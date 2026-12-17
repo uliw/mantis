@@ -342,4 +342,189 @@ def test_analytical_carbonate_jacobian_with_depth_arrays(tmp_path: Path):
     assert np.all(np.isfinite(J))
 
 
+def test_generic_complexation_arbitrary_metal_carbonate():
+    """Verify generic complexation evaluation for an arbitrary metal (Cu) including CO3, HS, and topological order."""
+    from mantis.diff_lib import compute_carbonate_speciation, data_container, update_all_species
+    from mantis.species_parser import parse_and_validate_species_dict, validate_and_normalize_speciation
+
+    species_raw = {
+        "POC": {"phase": "solid", "include": True, "formula": "CH2O", "bc_top": {"Dirichlet": 500.0}},
+        "SO4": {"phase": "liquid", "include": True, "formula": "SO4^2-", "bc_top": {"Dirichlet": 28.0}},
+        "H2S_tot": {"phase": "liquid", "include": True, "formula": "H2S", "bc_top": {"Dirichlet": 1.0}},
+        "Cu_total": {"phase": "mixed", "basis": "porewater", "include": True, "formula": "Cu^2+", "bc_top": {"Dirichlet": 0.01}},
+        "DIC": {"phase": "liquid", "include": True, "formula": "DIC", "bc_top": {"Dirichlet": 2.345}},
+        "TA": {"phase": "liquid", "include": True, "formula": "TA", "bc_top": {"Dirichlet": 2.40}},
+    }
+    speciation_raw = {
+        "carbonate_system": {"type": "carbonate_system"},
+        "sulfide_acid_base": {
+            "type": "acid_base",
+            "primary": "H2S_tot",
+            "constants": {"pKa1": 6.8912},
+            "species": {
+                "HS": {"formula": "HS-", "fraction": "Ka1 / (Hplus + Ka1)", "include_in_TA": 1.0},
+                "H2S": {"formula": "H2S", "fraction": "Hplus / (Hplus + Ka1)"},
+            },
+        },
+        "cu_speciation": {
+            "type": "complexation",
+            "primary": "Cu_total",
+            "constants": {
+                "K_Cu_ads": 0.002,
+                "beta_CuCO3": 100.0,
+                "beta_CuHS": 500.0,
+                "beta_CuSO4": 0.05,
+            },
+            "species": {
+                # Deliberately declare Cu_free before Cu_dis to verify topological sorting
+                "Cu_free": {
+                    "phase": "liquid",
+                    "formula": "Cu^2+",
+                    "fraction": "cu_dis_frac / (1.0 + beta_CuSO4 * SO4 + beta_CuCO3 * CO3 + beta_CuHS * HS)",
+                },
+                "Cu_dis": {
+                    "phase": "liquid",
+                    "formula": "Cu^2+",
+                    "fraction": "1.0 / (1.0 + K_Cu_ads * POC * dstopw)",
+                },
+            },
+        },
+    }
+
+    species_defs, bc_map, _ = parse_and_validate_species_dict(species_raw, {})
+    norm_spec = validate_and_normalize_speciation(speciation_raw, species_defs, bc_map=bc_map)
+
+    c = data_container()
+    c.POC = np.array([500.0, 100.0])
+    c.SO4 = np.array([28.0, 10.0])
+    c.H2S_tot = np.array([0.05, 2.0])
+    c.Cu_total = np.array([0.01, 0.02])
+    c.DIC = np.array([2.345, 5.0])
+    c.TA = np.array([2.40, 5.2])
+
+    mp = data_container()
+    mp.is_carbonate = True
+    mp.phi = np.array([0.9, 0.8])
+    mp.species_defs = species_defs
+    mp.speciation = norm_spec
+    mp.K1_carb = 10.0 ** (-6.077)
+    mp.K2_carb = 10.0 ** (-9.334)
+    mp.Kw_carb = 10.0 ** (-14.094)
+    mp.rho_sw_carb = 1.028
+    mp.water_ionization = True
+    for cname, cval in speciation_raw["cu_speciation"]["constants"].items():
+        setattr(mp, cname, cval)
+
+    compute_carbonate_speciation(c, mp)
+    update_all_species(c, mp)
+
+    dstopw = (1.0 - mp.phi) / mp.phi
+    expected_dis_frac = 1.0 / (1.0 + 0.002 * c.POC * dstopw)
+    expected_free_frac = expected_dis_frac / (
+        1.0 + 0.05 * c.SO4 + 100.0 * c.CO3 + 500.0 * c.HS
+    )
+
+    assert np.allclose(mp.cu_dis_frac, expected_dis_frac, rtol=1e-12)
+    assert np.allclose(mp.cu_free_frac, expected_free_frac, rtol=1e-12)
+    assert np.allclose(c.Cu_dis, c.Cu_total * expected_dis_frac, rtol=1e-12)
+    assert np.allclose(c.Cu_free, c.Cu_total * expected_free_frac, rtol=1e-12)
+
+
+def test_generic_complexation_non_carbonate_fixed_ph(tmp_path: Path):
+    """Verify non-carbonate fixed-pH models dynamically evaluate complexation speciation and select numerical Jacobian."""
+    from mantis import DiageneticModel
+
+    (tmp_path / "species.py").write_text(
+        """
+pH = 7.5
+species = {
+    "H2S_tot": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "H2S",
+        "diffusion": {"m0": 10.4, "m1": 0.273},
+        "bc_top": {"Dirichlet": 0.1},
+    },
+    "Cu_total": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "Cu^2+",
+        "diffusion": {"m0": 3.5, "m1": 0.15},
+        "bc_top": {"Dirichlet": 0.01},
+    },
+    "Cu_sink": {"phase": "solid", "include": False, "formula": "Cu^2+"},
+}
+speciation = {
+    "sulfide_acid_base": {
+        "type": "acid_base",
+        "primary": "H2S_tot",
+        "constants": {"pKa1": 7.0},
+        "species": {
+            "HS": {"formula": "HS-", "fraction": "Ka1 / (Hplus + Ka1)"},
+            "H2S": {"formula": "H2S", "fraction": "Hplus / (Hplus + Ka1)"},
+        },
+    },
+    "cu_speciation": {
+        "type": "complexation",
+        "primary": "Cu_total",
+        "constants": {"beta_CuHS": 400.0},
+        "species": {
+            "Cu_free": {
+                "phase": "liquid",
+                "formula": "Cu^2+",
+                "fraction": "1.0 / (1.0 + beta_CuHS * HS)",
+            },
+        },
+    },
+}
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "reactions.py").write_text(
+        """
+reactions = [
+    {
+        "reaction_name": "cu_loss",
+        "reaction": "Cu_free -> Cu_sink",
+        "k_value_name": "k_cu",
+    },
+]
+""",
+        encoding="utf-8",
+    )
+    (tmp_path / "kinetic_constants.py").write_text(
+        'kinetic_constants = {"k_cu": "1.0 1/year"}\n',
+        encoding="utf-8",
+    )
+
+    model = DiageneticModel(
+        base_dir=tmp_path,
+        species=tmp_path / "species.py",
+        reactions=tmp_path / "reactions.py",
+        constants=tmp_path / "kinetic_constants.py",
+        equations=tmp_path / "equations.py",
+    )
+    model.configure(
+        grid_setup=[["0 cm", "10 cm", "1 cm", "1 cm"]],
+        temp=10.0,
+        salinity=35.0,
+        pressure=1.013,
+        w="0.1 cm/yr",
+        phi=0.8,
+    )
+    mp, c, k, _sp, _z, _d_mol, rxn_fn = model.setup()
+
+    assert mp.has_dynamic_speciation is True
+    assert mp.use_numerical_jacobian is True
+
+    c.H2S_tot.value[:] = 0.5
+    c.Cu_total.value[:] = 0.02
+    rxn_fn(mp, c, k)
+
+    hs_frac_expected = 10.0 ** (-7.0) / (10.0 ** (-7.5) + 10.0 ** (-7.0))
+    expected_cu_free_frac = 1.0 / (1.0 + 400.0 * 0.5 * hs_frac_expected)
+    assert np.allclose(mp.cu_free_frac, expected_cu_free_frac, rtol=1e-12)
+
+
+
 
