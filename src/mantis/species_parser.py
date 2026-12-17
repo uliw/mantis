@@ -476,7 +476,8 @@ def parse_and_validate_species_dict(
         std_key = comp_entry["isotope_standard"]
         std_ratio = val_stds[std_key]["ratio"]
         parent_meta = raw_species.get(parent_name, {})
-        stoich = float(parent_meta.get("stoichiometry", 1.0))
+        from mantis.chemistry import get_element_stoichiometry
+        stoich = get_element_stoichiometry(parent_meta, comp_entry.get("element"))
 
         # Extract delta value from parent bc_top or default 0.0
         delta_val = float(parent_bc.get(std_key, 0.0))
