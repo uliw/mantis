@@ -2482,7 +2482,11 @@ def run_non_steady_state_solver_monolithic(
             if not server_mode:
                 _advance_window(t_end, stop_on_steady_state=True)
             else:
-                from .server import MantisServer, ServerValidationError, validate_step_payload
+                from .server import (
+                    MantisServer,
+                    ServerValidationError,
+                    validate_step_payload,
+                )
 
                 input_specs = list(getattr(mp, "_server_input_specs", []))
                 return_specs = list(getattr(mp, "_server_return_specs", []))
