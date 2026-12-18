@@ -72,3 +72,49 @@ def test_reactant_coexistence_custom_pairs_and_aliases():
     assert results[0]["name"] == "Custom FeS"
     assert results[0]["da_ii"] is not None
     assert results[0]["delta_phys"] is not None
+
+
+def test_reactant_coexistence_ignores_distant_deep_maximum():
+    """Regression: a large distant concentration (e.g. deep SMTZ H2S) must not trigger a false warning at a well-resolved shallow front."""
+    # 400 cm core with fine 0.05 mm spacing near the shallow oxic front
+    z_shallow = np.arange(0.000025, 0.005, 0.00005)
+    z_deep = np.linspace(0.006, 4.0, 200)
+    z = np.concatenate([z_shallow, z_deep])
+
+    # Shallow well-resolved O2 / H2S front at z = 0.14 cm (~0.5 mm wide, >10 cells)
+    o2 = 0.28 * 0.5 * (1.0 - np.tanh((z - 0.0014) / 0.0003))
+    # Trace H2S at the shallow front (~1e-3 mM), rising to 15 mM deep in the core
+    h2s = 0.001 * 0.5 * (1.0 + np.tanh((z - 0.0014) / 0.0003)) + 15.0 * (z / 4.0) ** 2
+
+    c = {"O2": o2, "H2S_tot": h2s}
+    k = {"H2S_tot_O2": 3.17e-4}  # ~1e7 cm^3/(umol*yr) in m^3/(mol*s)
+    d_mol = {"O2": 1.2e-9, "H2S_tot": 1.0e-9}
+
+    results = check_reactant_coexistence(z, c, k=k, D_mol=d_mol, verbose=False)
+    sulfide_ox = next(r for r in results if r["name"] == "Sulfide Oxidation by O2")
+    assert sulfide_ox["n_cells"] >= 10
+    assert sulfide_ox["delta_phys"] is not None
+    assert sulfide_ox["delta_phys"] > sulfide_ox["dz_peak"]
+    assert not sulfide_ox["is_warning"]
+
+
+def test_reactant_coexistence_broad_solid_liquid_front_no_false_warning():
+    """Regression: a broad solid-liquid front spanning many cells with low peak flux must not warn on crude Da_II alone."""
+    # Fine 0.05 mm grid over 2 cm (400 cells)
+    z = np.arange(0.000025, 0.02, 0.00005)
+    # High solid Fe3 (~300 mM) decaying smoothly over ~1 cm, meeting low dissolved H2S
+    fe3 = 300.0 * np.exp(-z / 0.008)
+    h2s = 0.01 * (1.0 - np.exp(-z / 0.005))
+
+    c = {"Fe3": fe3, "H2S_tot": h2s}
+    # Large stoichiometric k (e.g. Fe3_hs = 3952 cm^3/(umol*yr)) makes crude sqrt(D/(k*Fe3)) tiny
+    k = {"Fe3_hs": 1.25e-4}
+    d_mol = {"H2S_tot": 1.0e-9}
+
+    results = check_reactant_coexistence(z, c, k=k, D_mol=d_mol, verbose=False)
+    fe_hs = next(r for r in results if "Fe3 + H2S_tot" in r["name"])
+    assert fe_hs["n_cells"] >= 50
+    assert fe_hs["peak_flux_fraction"] < 0.05
+    assert not fe_hs["is_warning"]
+
+
