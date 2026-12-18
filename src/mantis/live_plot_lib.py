@@ -728,4 +728,3 @@ def save_final_pdf(
     except Exception as e:
         print(f"[Parent] Warning: Could not save final PDF plot ({outfile}): {e}", flush=True)
         return None
-
