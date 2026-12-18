@@ -1744,8 +1744,8 @@ class EquationSystemGenerator:
         # Thermodynamic factor F_T = max(0, 1 - exp((dGr + m * dG_ATP) / (chi * R * T)))
         chi = float(bio_cfg.get("chi", 1.0))
         m_atp = float(bio_cfg.get("m_atp", 1.0))
-        lines.append(f'    _T_K = np.asarray(getattr(mp, "temp", 25.0), dtype=np.float64) + 273.15')
-        lines.append(f'    _RT = 8.31446261815324e-3 * _T_K')
+        lines.append('    _T_K = np.asarray(getattr(mp, "temp", 25.0), dtype=np.float64) + 273.15')
+        lines.append('    _RT = 8.31446261815324e-3 * _T_K')
         if "dGr0" in bio_cfg and bio_cfg["dGr0"] is not None:
             lines.append(f'    _dGr0 = {float(bio_cfg["dGr0"])}')
         else:
@@ -1769,7 +1769,7 @@ class EquationSystemGenerator:
                 return  # Pure solid activity = 1 -> ln(a) = 0
             if sp_tok in ("H2O", "H2O(l)"):
                 lines.append(
-                    f'    _aw = np.maximum(np.asarray(getattr(mp, "water_activity", 1.0), dtype=np.float64), 1e-30)'
+                    '    _aw = np.maximum(np.asarray(getattr(mp, "water_activity", 1.0), dtype=np.float64), 1e-30)'
                 )
                 lines.append(f'    _lnQ = _lnQ + ({sign * float(coeff)}) * np.log(_aw)')
                 return
@@ -1806,7 +1806,7 @@ class EquationSystemGenerator:
             '    _dG_net = _dGr + _dG_thresh',
             f'    _exp_arg = np.minimum(_dG_net / ({chi} * _RT), 0.0)',
             '    _F_T = np.where(_dG_net < 0.0, 1.0 - np.exp(_exp_arg), 0.0)',
-            f'    if isinstance(lim, dict):',
+            '    if isinstance(lim, dict):',
             f'        lim["F_T_{r_name}"] = _F_T',
             '    if not getattr(mp, "in_solver", False):',
             f'        RATES["dGr_{r_name}"] = _dGr',
@@ -1817,11 +1817,11 @@ class EquationSystemGenerator:
         if master_factored:
             lines.extend([
                 f'    coeff_master = ({" * ".join(fk_master_terms)}) * _F_T',
-                f'    rate_master = _rate_net',
+                '    rate_master = _rate_net',
             ])
         else:
             lines.extend([
-                f'    rate_master = _rate_net',
+                '    rate_master = _rate_net',
                 f'    coeff_master = rate_master / np.maximum(getattr(c, "{master_parent}"), 1e-30)',
             ])
 
@@ -3128,4 +3128,3 @@ def main(args_list: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
-
