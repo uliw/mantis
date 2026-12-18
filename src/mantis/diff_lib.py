@@ -49,9 +49,9 @@ processes in geological simulations.
 """
 
 import ast
+import re
 from collections import deque
 from collections.abc import Sequence
-import re
 from typing import Any
 
 import numpy as np
@@ -4295,7 +4295,7 @@ def evaluate_boundary_speciation(
                 setattr(mp_b, k_attr, float(k_arr))
 
     if hasattr(mp, "k"):
-        mp_b.k = getattr(mp, "k")
+        mp_b.k = mp.k
 
     if isinstance(mp_b.speciation, dict):
         for sys_cfg in mp_b.speciation.values():
@@ -5779,4 +5779,3 @@ def convert_reaction_constants(
             ) from exc
 
     return k_values
-
