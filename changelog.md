@@ -5,6 +5,45 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-18
+
+### Added
+
+- **Jin–Bethke Bioenergetic-Kinetic Modeling (Preliminary) (`generate_equation_system.py`, `model.py`, `diff_lib.py`, `report_generator.py`)**:
+  - Added preliminary bioenergetic reaction support with thermodynamic driving force terms, nonlinear solver integration, and cell abundance profiles.
+  - Added bioenergetic rate law formatting in simulation reports.
+  - Added a new tutorial (`Tutorial_5`) covering Jin–Bethke bioenergetic-kinetic modeling and updated `Tutorial_4` and `getting_help.md` links.
+- **Thermodynamic Database & Aqueous Activity Models (`thermodynamics.py`, `activity.py`, `data/`, `pyproject.toml`)**:
+  - Added Amend & Shock (2001) thermodynamic data and a thermodynamic database with temperature and pressure corrections.
+  - Added aqueous activity coefficient models and molality conversions, and configured package distribution to include data files.
+- **Multi-Pool Isotope Reaction Handling & Stoichiometry (`chemistry.py`, `diff_lib.py`, `monolithic_solver.py`, `live_plot_lib.py`)**:
+  - Added element stoichiometry lookup and enhanced isotope reaction handling for multi-atom species and multi-pool reactions.
+  - Added isotope exchange support in `diff_lib.py` and documented multi-atom species and multi-pool reactions in the tutorials.
+- **Complexation & Topological Speciation Sorting (`diff_lib.py`, `generate_equation_system.py`, `model.py`)**:
+  - Implemented topological sorting for equilibrium speciation and improved acid-base speciation support in equation system generation.
+- **Flexible Figure Dimension Units (`plot_data_new.py`)**:
+  - Added support for flexible figure dimension units in plotting utilities.
+- **Examples & Test Coverage**:
+  - Added a simplified client-server example.
+  - Added comprehensive test suites for bioenergetic reactions (`tests/test_bioenergetic_reactions.py`), isotope reactions, and Cu complexation speciation.
+
+### Changed
+
+- **Example Directory Naming & Reference Data**:
+  - Renamed `src/mantis/examples/velde_et_al_2016` to `src/mantis/examples/velde_2016` and updated `.gitignore` accordingly.
+  - Updated the `SimpleFe` case to suppress FeS dissolution and updated its reference data.
+- **Documentation & Cleanup**:
+  - Added a list of Python reaction-transport projects to `README.md`, updated heading levels/code blocks in `Tutorial_1`, and removed old log files.
+  - Standardized import ordering and path references in tests.
+
+### Fixed
+
+- **Speciation & Isotope Handling (`model.py`, `diff_lib.py`, `monolithic_solver.py`, `live_plot_lib.py`)**:
+  - Improved speciation dependency checking, reactant coexistence checking, and isotope stoichiometry handling.
+  - Replaced hardcoded stoichiometry in `live_plot_lib.py` and used element-specific stoichiometry in the monolithic solver.
+- **Code Cleanup & Refactoring**:
+  - Removed unused `validate_and_normalize_speciation` code, redundant `isinstance` check in `DiageneticModel`, empty function in `live_plot_lib.py`, duplicate import in `diff_lib.py`, unused `pass` statement in `chemistry.py`, and unnecessary f-string formatting; improved import formatting across `model.py` and `monolithic_solver.py`.
+
 ## [0.12.0] - 2026-12-09
 
 ### Added
