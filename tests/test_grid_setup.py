@@ -2,8 +2,9 @@
 
 import numpy as np
 import pytest
-from mantis.diff_lib import make_grid_from_sections
+
 from mantis import DiageneticModel
+from mantis.diff_lib import make_grid_from_sections
 
 
 def test_single_uniform_section():

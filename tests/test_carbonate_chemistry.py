@@ -5,15 +5,13 @@ Unit and integration tests for the marine carbonate equilibrium chemistry module
 
 from pathlib import Path
 
-import pytest
 import numpy as np
+import pytest
+
 from mantis.seawater_carbonate import (
-    calc_seawater_density,
-    calc_carbonate_constants,
-    solve_carbonate_speciation_from_ta_dic,
-    solve_carbonate_speciation_from_dic_ph,
-    solve_carbonate_speciation_from_ta_ph,
     adjust_for_calcite_equilibrium,
+    calc_carbonate_constants,
+    calc_seawater_density,
 )
 
 
@@ -344,8 +342,15 @@ def test_analytical_carbonate_jacobian_with_depth_arrays(tmp_path: Path):
 
 def test_generic_complexation_arbitrary_metal_carbonate():
     """Verify generic complexation evaluation for an arbitrary metal (Cu) including CO3, HS, and topological order."""
-    from mantis.diff_lib import compute_carbonate_speciation, data_container, update_all_species
-    from mantis.species_parser import parse_and_validate_species_dict, validate_and_normalize_speciation
+    from mantis.diff_lib import (
+        compute_carbonate_speciation,
+        data_container,
+        update_all_species,
+    )
+    from mantis.species_parser import (
+        parse_and_validate_species_dict,
+        validate_and_normalize_speciation,
+    )
 
     species_raw = {
         "POC": {"phase": "solid", "include": True, "formula": "CH2O", "bc_top": {"Dirichlet": 500.0}},

@@ -1,8 +1,8 @@
-import queue
-import time
-import threading
 import multiprocessing as mp
-import numpy as np
+import queue
+import threading
+import time
+
 import pytest
 
 from mantis.live_plot_lib import BoundedVideoQueue, parse_time_to_seconds

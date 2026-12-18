@@ -1,7 +1,7 @@
 """Tests for post-simulation reactant co-existence diagnostics."""
 
 import numpy as np
-import pytest
+
 from mantis.diff_lib import check_reactant_coexistence, data_container
 
 
@@ -116,5 +116,3 @@ def test_reactant_coexistence_broad_solid_liquid_front_no_false_warning():
     assert fe_hs["n_cells"] >= 50
     assert fe_hs["peak_flux_fraction"] < 0.05
     assert not fe_hs["is_warning"]
-
-

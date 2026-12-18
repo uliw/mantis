@@ -1,9 +1,10 @@
 """Test regression benchmark for SimpleFe simulation (Du 2023)."""
 
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest

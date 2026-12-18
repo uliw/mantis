@@ -1,15 +1,14 @@
 """Unit tests for the MANTIS simulation report and metadata generator."""
 
 from pathlib import Path
+
 import numpy as np
 import pandas as pd
-import pytest
 
 from mantis.diff_lib import data_container
 from mantis.model import DiageneticModelResult
 from mantis.report_generator import (
     formula_to_elements,
-    generate_simulation_report,
     stoichiometry_to_mhchem,
 )
 

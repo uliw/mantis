@@ -1,9 +1,10 @@
 """Test regression benchmark for Luff and Wallmann (2003) simulation."""
 
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest

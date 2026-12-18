@@ -8,7 +8,10 @@ import pytest
 
 def test_compute_species_residual_wrms_accuracy():
     """Verify compute_species_residual_wrms produces identical result to NumPy reference."""
-    from mantis.solvers_numba import compute_species_residual_wrms, compute_species_residual_linf
+    from mantis.solvers_numba import (
+        compute_species_residual_linf,
+        compute_species_residual_wrms,
+    )
 
     rng = np.random.default_rng(99)
     N = 500
@@ -79,6 +82,7 @@ def test_compute_weighted_residual_norm_wrms():
 def test_solve_block_tridiagonal_banded_accuracy():
     """Verify solve_block_tridiagonal_banded matches dense scipy.linalg.solve to < 1e-11."""
     from scipy.linalg import solve
+
     from mantis.solvers_numba import solve_block_tridiagonal_banded
 
     rng = np.random.default_rng(42)
@@ -116,6 +120,7 @@ def test_solve_block_tridiagonal_banded_accuracy():
 def test_pack_block_tridiagonal_dgbsv_from_jacobian_accuracy():
     """Verify fused Jacobian packer + dgbsv matches dense scipy.linalg.solve to < 1e-11."""
     from scipy.linalg import solve
+
     from mantis.solvers_numba import (
         pack_block_tridiagonal_dgbsv_from_jacobian,
         solve_dgbsv_banded,

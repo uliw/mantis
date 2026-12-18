@@ -10,7 +10,7 @@ import pytest
 from mantis import DiageneticModel
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-EXP_DIR = BASE_DIR / "src" / "mantis" / "examples" / "velde_et_al_2016" / "with_isotopes"
+EXP_DIR = BASE_DIR / "src" / "mantis" / "examples" / "velde_2016" / "with_isotopes"
 
 
 def test_diagenetic_model_experiment_name_derivation():
@@ -292,6 +292,7 @@ def test_resolve_and_prepare_equations_triggers_regen(tmp_path):
 def test_exponential_bioturbation_profile():
     """Verify exponential bioturbation profile formula and configuration."""
     import numpy as np
+
     from mantis.diff_lib import compute_exponential_db
 
     z = np.array([0.0, 0.03, 0.06])
@@ -306,6 +307,7 @@ def test_exponential_bioturbation_profile():
 def test_all_species_exported_and_saved(tmp_path, monkeypatch):
     """Verify all species defined in species.py are exported to CSV/df and state .npz."""
     import numpy as np
+
     from mantis.diff_lib import save_data, save_state
 
     monkeypatch.chdir(tmp_path)
@@ -350,6 +352,7 @@ def test_all_species_exported_and_saved(tmp_path, monkeypatch):
 def test_diffusive_boundary_layer_stencil():
     """Verify that a diffusive boundary layer (DBL) reduces interfacial conductance."""
     import numpy as np
+
     from mantis.monolithic_solver import build_native_1d_transport_stencil
 
     z = np.linspace(0.001, 0.1, 10)
@@ -380,6 +383,7 @@ def test_diffusive_boundary_layer_stencil():
 def test_diffusive_boundary_layer_configure():
     """Verify that model.configure correctly parses and converts DBL units."""
     import numpy as np
+
     from mantis import DiageneticModel
     model = DiageneticModel()
     model.configure(diffusive_boundary_layer="0.05 cm")
@@ -643,6 +647,7 @@ def test_diagenetic_model_blas_threads_config_and_cli(tmp_path):
 def test_diagenetic_model_scalar_and_depth_linear_temp(tmp_path):
     """Verify scalar float temp works and [T_top, T_bot] interpolates linearly in depth."""
     import numpy as np
+
     from mantis.diff_lib import diff_coeff
 
     sp_file = tmp_path / "species.py"

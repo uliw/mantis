@@ -5,13 +5,13 @@ Verifies that any legacy formats trigger an immediate fatal exit with a helpful 
 and that the new format is properly parsed and synthesized.
 """
 
+
 import pytest
-import sys
+
 from mantis.species_parser import (
-    validate_isotope_standards,
     parse_and_validate_species_dict,
-    parse_boundary_condition,
     validate_and_normalize_speciation,
+    validate_isotope_standards,
 )
 
 

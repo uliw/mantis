@@ -1,13 +1,11 @@
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pytest
 
 from mantis.plot_data_new import (
-    BrokenLocator,
-    BrokenYScale,
     _apply_matplotlib_options,
     exclude_y,
     plot,

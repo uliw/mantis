@@ -1,9 +1,10 @@
 """Test regression and physics benchmark for Chromatographic Isotope Fractionation."""
 
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest

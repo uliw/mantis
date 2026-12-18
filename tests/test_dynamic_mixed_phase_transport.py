@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
-import pytest
 
 from mantis import DiageneticModel
 from mantis.diff_lib import data_container, get_flux, is_mixed_species_dynamic

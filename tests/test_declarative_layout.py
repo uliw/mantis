@@ -1,5 +1,6 @@
 import os
 import tempfile
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -676,7 +677,7 @@ def test_species_mapping_unit_conversion(sample_df):
         ext_df = pd.DataFrame({
             "depth_cm": [0.0, 10.0, 50.0],
             "so4_pw": [0.028, 0.020, 0.005],  # mmol/cm^3_pw
-            "fe_pw": [1.5e-7, 2.5e-7, 1.0e-7], # mmol/cm^3_pw
+            "fe_pw": [1.5e-7, 2.5e-7, 1.0e-7],  # mmol/cm^3_pw
             "fes_solid": [0.03, 0.04, 0.05],   # mmol/cm^3_solid
         })
         ext_df.to_csv(ext_csv, index=False)

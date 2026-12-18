@@ -1,6 +1,7 @@
 """Unit tests for convert_reaction_constants in mantis.diff_lib."""
 
 import pytest
+
 from mantis.diff_lib import convert_reaction_constants
 
 
@@ -85,6 +86,7 @@ def test_convert_reaction_constants_non_string_non_number_error(tmp_path):
 
 def test_convert_reaction_constants_with_sed_age():
     import numpy as np
+
     from mantis.diff_lib import sed_age
 
     class MockMP:

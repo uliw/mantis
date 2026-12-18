@@ -10,7 +10,7 @@ from mantis.generate_equation_system import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-EXP_DIR = BASE_DIR / "src" / "mantis" / "examples" / "velde_et_al_2016" / "with_isotopes"
+EXP_DIR = BASE_DIR / "src" / "mantis" / "examples" / "velde_2016" / "with_isotopes"
 SPECIES_FILE = EXP_DIR / "species.py"
 CONSTANTS_FILE = EXP_DIR / "kinetic_constants_fast.py"
 LIMITERS_FILE = EXP_DIR / "reactions.py"
@@ -218,7 +218,7 @@ def test_resolve_and_prepare_equations_timestamp_check(tmp_path, monkeypatch):
     # Create dummy reaction and support files in tmp_path
     rxn_file = tmp_path / "test_exp_reactions.py"
     eq_file = tmp_path / "test_exp_equations.py"
-    
+
     rxn_file.write_text(
         'reactions = [\n'
         '    {\n'
@@ -549,8 +549,8 @@ reactions = [
 
 def test_zero_order_reaction_rate_independent_of_reactant(tmp_path):
     """Verify reaction_order=0 generates rate_master = k * limiters without multiplying by master reactant."""
-    from mantis.generate_equation_system import EquationSystemGenerator
     from mantis.diff_lib import data_container
+    from mantis.generate_equation_system import EquationSystemGenerator
 
     luff_dir = BASE_DIR / "src" / "mantis" / "examples" / "Luff_and_Wallmann_2003"
     rxn_file = tmp_path / "reactions_calcite.py"
@@ -664,6 +664,7 @@ def test_get_element_stoichiometry_infers_from_formula_and_honors_override():
 def test_multipool_isotope_mixing_and_jacobian(tmp_path: Path):
     """Verify two-pool isotope reaction (FeS + HS- + H+ -> FeS2 + H2) conserves 32S, mixes 50/50, and matches FD Jacobian."""
     import numpy as np
+
     from mantis.diff_lib import data_container, get_delta, get_l_mass
     from mantis.generate_equation_system import EquationSystemGenerator
 
@@ -789,6 +790,7 @@ speciation = {
 def test_multiatom_reactant_isotope_conservation_and_jacobian(tmp_path: Path):
     """Verify multi-atom reactant (4 FeS2 + 15 O2 + 14 H2O -> 4 Fe3 + 8 SO4^2- + 16 H+) conserves 32S and matches FD Jacobian."""
     import numpy as np
+
     from mantis.diff_lib import data_container, get_delta, get_l_mass
     from mantis.generate_equation_system import EquationSystemGenerator
 
@@ -884,9 +886,3 @@ species = {
         for i_idx, sp_i in enumerate(sp_order):
             J_fd[:, i_idx, j_idx] = (r_plus[sp_i] - rates[sp_i]) / eps
     assert np.allclose(J_ana, J_fd, rtol=1e-6, atol=1e-9)
-
-
-
-
-
-

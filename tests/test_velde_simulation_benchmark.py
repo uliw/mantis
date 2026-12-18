@@ -1,9 +1,10 @@
 """Test regression benchmark for Velde et al. (2016) simulation (no_isotopes and with_isotopes)."""
 
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -19,14 +20,14 @@ def _run_and_verify_simulation_benchmark(
     Run Velde et al. (2016) simulation in an isolated temp directory and verify accuracy against reference results.
 
     Requirements:
-    1. Copies examples/velde_et_al_2016/{scenario_dir_name} to tmp_path and runs run_velde_fast.py.
+    1. Copies examples/velde_2016/{scenario_dir_name} to tmp_path and runs run_velde_fast.py.
     2. Exits cleanly with returncode == 0 within timeout seconds (default 300s).
     3. Compares simulated concentrations (and isotope delta values if check_isotopes=True)
        with run_velde_fast_reference.csv.
     4. Asserts normalized mean error across grid spacing is <= 1% for every active species/isotope.
     """
     repo_root = Path(__file__).resolve().parent.parent
-    src_sim_dir = repo_root / "src" / "mantis" / "examples" / "velde_et_al_2016" / scenario_dir_name
+    src_sim_dir = repo_root / "src" / "mantis" / "examples" / "velde_2016" / scenario_dir_name
     reference_csv = src_sim_dir / "run_velde_fast_reference.csv"
 
     assert src_sim_dir.is_dir(), f"Simulation directory not found: {src_sim_dir}"

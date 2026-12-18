@@ -34,22 +34,22 @@ def test_get_examples_source_path_resolves():
     """Verify get_examples_source_path finds the examples directory."""
     path = get_examples_source_path()
     assert path.is_dir()
-    assert (path / "velde_et_al_2016").is_dir()
+    assert (path / "velde_2016").is_dir()
 
 
 def test_copy_examples_into_target_dir(tmp_path: Path):
     """Verify copying examples creates the examples tree in target directory."""
     copied_dir = copy_examples(target_dir=tmp_path)
     assert copied_dir.is_dir()
-    assert (copied_dir / "velde_et_al_2016").is_dir()
-    assert (copied_dir / "velde_et_al_2016" / "with_isotopes").is_dir()
+    assert (copied_dir / "velde_2016").is_dir()
+    assert (copied_dir / "velde_2016" / "with_isotopes").is_dir()
     assert (
-        copied_dir / "velde_et_al_2016" / "with_isotopes" / "run_velde_fast.py"
+        copied_dir / "velde_2016" / "with_isotopes" / "run_velde_fast.py"
     ).is_file()
 
     # Verify cache and temporary files were ignored
     assert not (
-        copied_dir / "velde_et_al_2016" / "with_isotopes" / "__pycache__"
+        copied_dir / "velde_2016" / "with_isotopes" / "__pycache__"
     ).exists()
 
 
@@ -90,4 +90,4 @@ def test_cli_execution_in_clean_subprocess(tmp_path: Path):
     )
     assert result.returncode == 0
     assert "Successfully copied MANTIS examples" in result.stdout
-    assert (tmp_path / "examples" / "velde_et_al_2016").is_dir()
+    assert (tmp_path / "examples" / "velde_2016").is_dir()

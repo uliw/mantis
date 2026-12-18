@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -14,7 +15,7 @@ from mantis.chemistry import (
     validate_acid_base_family_ta,
 )
 from mantis.diff_lib import compute_carbonate_speciation, data_container
-from mantis.errors import MissingDefinitionError, ReactionParseError, ValidationError
+from mantis.errors import ReactionParseError, ValidationError
 from mantis.reaction_translator import (
     SpeciesChemicalTable,
     parse_reaction_string,
@@ -28,7 +29,6 @@ from mantis.seawater_carbonate import (
     solve_carbonate_speciation_from_ta_ph,
 )
 from mantis.species_parser import validate_and_normalize_speciation
-
 
 # =============================================================================
 # 1. Chemical Formula & Ionic Charge Parsing
