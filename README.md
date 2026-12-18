@@ -30,8 +30,17 @@ Note that the optional video generation backend requires a working ffmpeg instal
 
 Please refer to https://mantis-rtm.readthedocs.io/en/latest for detailed usage instructions.
 
+## Other Python reaction-transport projects 
+- https://github.com/usnistgov/fipy
+- https://github.com/FiniteVolumeTransportPhenomena/PyFVTool
+- https://github.com/pmgbergen/porepy
+- https://github.com/stefanmeili/fastfd
+
+
+
 ## Contributing
 Please see [Contribution Guide](CONTRIBUTING.md).
 
 ## License
 This project is licensed under the AGPL-3.0 License. See the [LICENSE](LICENSE) file for details.
+
