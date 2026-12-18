@@ -2162,8 +2162,8 @@ class DiageneticModel:
             phi_top = float(phi_cfg.get("top", 0.9))
             phi_bottom_val = phi_cfg.get("bottom", phi_cfg.get("inf", 0.8))
             phi_bottom = float(phi_bottom_val) if phi_bottom_val is not None else 0.8
-            z_half = phi_cfg.get("half_depth", phi_cfg.get("z_half", None))
-            z_decay = phi_cfg.get("decay", phi_cfg.get("z_decay", None))
+            z_half = phi_cfg.get("half_depth", phi_cfg.get("z_half"))
+            z_decay = phi_cfg.get("decay", phi_cfg.get("z_decay"))
             phi_arr = compute_porosity_profile(
                 z,
                 phi_top=phi_top,
@@ -2179,7 +2179,7 @@ class DiageneticModel:
                 self.mp._phi_z_decay = float(self._convert_value(z_decay, param_name="z_decay"))
             else:
                 self.mp._phi_z_decay = 0.02
-            tau_raw = phi_cfg.get("compaction_timescale", None)
+            tau_raw = phi_cfg.get("compaction_timescale")
             self.mp._phi_compaction_timescale = (
                 float(self._convert_value(tau_raw, param_name="compaction_timescale"))
                 if tau_raw is not None
@@ -2315,7 +2315,10 @@ class DiageneticModel:
         # Bioenergetic thermodynamics & activity coefficients (Jin-Bethke)
         if any(isinstance(r, dict) and r.get("bioenergetics") is not None for r in getattr(self, "_raw_reactions", [])):
             from mantis.activity import get_species_activity_factor, water_activity
-            from mantis.reaction_translator import SpeciesChemicalTable, translate_and_validate_reaction
+            from mantis.reaction_translator import (
+                SpeciesChemicalTable,
+                translate_and_validate_reaction,
+            )
             from mantis.thermodynamics import ThermodynamicDatabase
 
             thermo_file = self.p_dict.get("thermodynamics_file")
