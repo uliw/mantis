@@ -1049,4 +1049,3 @@ def validate_and_normalize_speciation(
         speciation_defs.update(extra_norm)
 
     return speciation_defs
-
