@@ -640,4 +640,3 @@ def get_element_stoichiometry(
             pass
 
     return 1.0
-
