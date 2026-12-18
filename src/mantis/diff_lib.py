@@ -2086,7 +2086,10 @@ def check_reactant_coexistence(
                 elif dbio is not None:
                     d_local += float(dbio)
 
-        c_scale = max(float(np.max(ca)), float(np.max(cb)))
+        # Use the local concentration scale across the active reaction front rather than
+        # the global column maximum (which can be orders of magnitude larger far away from
+        # the front, e.g., deep sulfidic zones in long cores).
+        c_scale = max(float(np.max(ca[front_mask])), float(np.max(cb[front_mask])))
         delta_phys = None
         da_ii = None
         if k_local is not None and d_local is not None and k_local > 0 and c_scale > 0:
@@ -2106,7 +2109,11 @@ def check_reactant_coexistence(
             reasons.append(
                 f"Peak cell contains {peak_cell_flux_frac * 100:.1f}% (>50%) of reaction flux"
             )
-        if delta_phys is not None and dz_peak > (2.0 * delta_phys):
+        if (
+            delta_phys is not None
+            and dz_peak > (2.0 * delta_phys)
+            and (n_cells < (2 * min_cells_resolved) or peak_cell_flux_frac > 0.25)
+        ):
             is_warning = True
             reasons.append(
                 f"Local grid cell dz ({dz_peak * 1e3:.2f} mm) > 2x physical front width ({delta_phys * 1e3:.2f} mm)"
