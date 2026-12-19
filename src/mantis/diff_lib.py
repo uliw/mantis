@@ -645,10 +645,11 @@ def compute_compaction_face_fluxes(
         w_pw_cell = w_cells - float(advection)
         return F_pw_faces, F_solid_faces, w_pw_cell, w_solid_cell
 
-    w_inf = float(w_arr) if w_arr.ndim == 0 else float(w_arr.ravel()[-1])
+    w_top = float(w_arr) if w_arr.ndim == 0 else float(w_arr.ravel()[0])
     phi_top = float(phi_arr[0])
     phi_inf = float(phi_arr[-1])
-    F_solid_faces[n_cells] = (1.0 - phi_inf) * w_inf
+    w_inf = w_top * (1.0 - phi_top) / max(1.0 - phi_inf, 1e-6)
+    F_solid_faces[n_cells] = (1.0 - phi_top) * w_top
     F_pw_faces[n_cells] = phi_inf * w_inf - phi_top * float(advection)
 
     if dphi_dt is None:
@@ -678,9 +679,12 @@ def compute_compaction_velocities(
 ) -> tuple[float | np.ndarray, float | np.ndarray]:
     """Return ``(w_pw, w_solid)`` satisfying fluid and solid compaction continuity.
 
-    When porosity varies with depth, ``dphi_dt is None``, and burial velocity ``w_val`` is uniform:
-    - ``w_pw(z) = (w_inf * phi_inf - advection * phi_top) / phi(z)``
-    - ``w_solid(z) = w_inf * (1 - phi_inf) / (1 - phi(z))``
+    When porosity varies with depth, ``dphi_dt is None``, and burial velocity ``w_val``
+    is uniform, ``w_val`` is interpreted as the sedimentation rate ``w_0`` at the upper
+    boundary (``z = 0``, ``phi_top = phi[0]``):
+    - ``w_inf = w_0 * (1 - phi_top) / (1 - phi_inf)``
+    - ``w_solid(z) = w_0 * (1 - phi_top) / (1 - phi(z))``
+    - ``w_pw(z) = (phi_inf * w_inf - advection * phi_top) / phi(z)``
     """
     if dphi_dt is not None:
         _, _, w_pw_cell, w_solid_cell = compute_compaction_face_fluxes(
@@ -691,11 +695,12 @@ def compute_compaction_velocities(
     w_arr = np.asarray(w_val, dtype=np.float64)
     is_uniform_w = (w_arr.ndim == 0) or (len(w_arr) > 0 and bool(np.all(w_arr == w_arr[0])))
     if phi_arr.ndim > 0 and len(phi_arr) > 1 and not np.all(phi_arr == phi_arr[0]) and is_uniform_w:
-        w_inf = float(w_arr) if w_arr.ndim == 0 else float(w_arr[0])
+        w_top = float(w_arr) if w_arr.ndim == 0 else float(w_arr[0])
         phi_top = float(phi_arr[0])
         phi_inf = float(phi_arr[-1])
-        w_pw = (w_inf * phi_inf - float(advection) * phi_top) / np.maximum(phi_arr, 1e-6)
-        w_solid = w_inf * (1.0 - phi_inf) / np.maximum(1.0 - phi_arr, 1e-6)
+        w_inf = w_top * (1.0 - phi_top) / max(1.0 - phi_inf, 1e-6)
+        w_pw = (phi_inf * w_inf - float(advection) * phi_top) / np.maximum(phi_arr, 1e-6)
+        w_solid = w_top * (1.0 - phi_top) / np.maximum(1.0 - phi_arr, 1e-6)
         return w_pw, w_solid
     return w_val - float(advection), w_val
 
@@ -3949,15 +3954,19 @@ def _populate_acid_base_subspecies(
         if has_frac and frac_val is None:
             return
         if frac_val is not None:
-            setattr(c, f"{sp_name.lower()}_frac", frac_val)
-            setattr(mp, f"{sp_name.lower()}_frac", frac_val)
+            frac_arr = np.asarray(frac_val, dtype=np.float64)
+            frac_c = np.full(h_plus.shape, float(frac_arr), dtype=np.float64) if (frac_arr.ndim == 0 and h_plus.ndim >= 1) else frac_arr
+            setattr(c, f"{sp_name.lower()}_frac", frac_c)
+            setattr(mp, f"{sp_name.lower()}_frac", frac_c)
+        else:
+            frac_c = None
         parent_raw = meta.get("alias_of") or meta.get("equilibrium_of")
         conc: np.ndarray | None = None
         if parent_raw:
             parent_name = str(parent_raw).split(".", 1)[0]
             if hasattr(c, parent_name):
                 parent_val = _get_val_arr(getattr(c, parent_name))
-                conc = np.asarray(parent_val * frac_val, dtype=np.float64) if frac_val is not None else parent_val
+                conc = np.asarray(parent_val * frac_c, dtype=np.float64) if frac_c is not None else parent_val
         elif hasattr(c, sp_name):
             conc = _get_val_arr(getattr(c, sp_name))
         if conc is not None:
@@ -4046,20 +4055,27 @@ def _populate_complexation_subspecies(
             continue
 
         frac_arr = np.asarray(frac_val, dtype=np.float64)
-        frac_out: float | np.ndarray = float(frac_arr) if frac_arr.ndim == 0 else frac_arr
-        frac_key = f"{sp_name.lower()}_frac"
-        setattr(c, frac_key, frac_out)
-        setattr(mp, frac_key, frac_out)
-        base_ctx[frac_key] = frac_out
-
         parent_raw = meta.get("alias_of") or meta.get("equilibrium_of")
+        parent_val: np.ndarray | None = None
         if parent_raw:
             parent_name = str(parent_raw).split(".", 1)[0]
             if hasattr(c, parent_name):
                 parent_val = _get_val_arr(getattr(c, parent_name))
-                conc = np.asarray(parent_val * frac_out, dtype=np.float64)
-                _set_c_field(c, sp_name, conc)
-                base_ctx[sp_name] = conc
+        if frac_arr.ndim == 0 and parent_val is not None and parent_val.ndim >= 1:
+            frac_c: float | np.ndarray = np.full(parent_val.shape, float(frac_arr), dtype=np.float64)
+        elif frac_arr.ndim == 0 and h_plus is not None and np.ndim(h_plus) >= 1:
+            frac_c = np.full(np.shape(h_plus), float(frac_arr), dtype=np.float64)
+        else:
+            frac_c = float(frac_arr) if frac_arr.ndim == 0 else frac_arr
+        frac_key = f"{sp_name.lower()}_frac"
+        setattr(c, frac_key, frac_c)
+        setattr(mp, frac_key, frac_c)
+        base_ctx[frac_key] = frac_c
+
+        if parent_val is not None:
+            conc = np.asarray(parent_val * frac_c, dtype=np.float64)
+            _set_c_field(c, sp_name, conc)
+            base_ctx[sp_name] = conc
         seen_set.add(sp_name)
 
 
@@ -4071,14 +4087,33 @@ def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
     species_defs = getattr(mp, "species_defs", None) or {}
     if not species_defs:
         return
+    grid_shape: tuple[int, ...] | None = None
+    c_items = c.items() if isinstance(c, dict) else vars(c).items()
+    for _val in (v for _, v in c_items):
+        try:
+            _v_arr = _get_val_arr(_val)
+        except Exception:
+            continue
+        if _v_arr.ndim >= 1 and _v_arr.size > 0:
+            grid_shape = _v_arr.shape
+            break
+    if grid_shape is None:
+        _z_arr = np.asarray(getattr(mp, "z", ()))
+        if _z_arr.ndim >= 1 and _z_arr.size > 0:
+            grid_shape = _z_arr.shape
+
     h_plus: np.ndarray | None = None
     if hasattr(c, "pH"):
         ph_arr = _get_val_arr(c.pH)
+        if ph_arr.ndim == 0 and grid_shape is not None:
+            ph_arr = np.full(grid_shape, float(ph_arr), dtype=np.float64)
         h_plus = np.maximum(10.0 ** (-ph_arr), 1e-14)
     else:
         ph_scalar = getattr(mp, "pH", None)
         if ph_scalar is not None:
             ph_arr = np.asarray(ph_scalar, dtype=np.float64)
+            if ph_arr.ndim == 0 and grid_shape is not None:
+                ph_arr = np.full(grid_shape, float(ph_arr), dtype=np.float64)
             h_plus = np.maximum(10.0 ** (-ph_arr), 1e-14)
 
     seen_sub: set[str] = set()
