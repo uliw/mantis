@@ -47,6 +47,7 @@ equations.py
 !src/mantis/examples/Luff_and_Wallmann_2003/run_luff_model_reference.csv
 !src/mantis/examples/chromatographic_fractionation/run_chromatographic_fractionation_reference.csv
 !src/mantis/examples/chromatographic_fractionation/analytical_ogata_banks.csv
+!src/mantis/examples/dale_2008/run_dale_2008_s13_reference.csv
 
 
 # Virtual environments
