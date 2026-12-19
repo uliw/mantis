@@ -20,7 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import sys
 
 import mantis.plot_data_new as _plot_data_new
-from mantis.diff_lib import get_flux, make_grid_from_sections
+from mantis.diff_lib import get_flux, make_grid_from_sections, get_total_delta
 from mantis.errors import (
     FilePathError,
     InputFileError,
@@ -67,5 +67,6 @@ __all__ = [
     "UnitParseError",
     "FilePathError",
     "SolverError",
+    "get_total_delta",
 ]
 
