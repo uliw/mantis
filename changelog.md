@@ -5,6 +5,33 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.2] - 2026-12-19
+
+### Added
+
+- **Dale et al. (2008) Bioenergetic Example (`src/mantis/examples/dale_2008/`)**:
+  - Added the Station S13 AOM/SMTZ example (`run_dale_2008_s13.py` and supporting configuration/data files) demonstrating Jin–Bethke bioenergetic-kinetic modeling, along with its tracked reference CSV (`.gitignore`).
+- **Test Coverage (`tests/`)**:
+  - Added a regression benchmark test for the Dale et al. (2008) simulation (`tests/test_dale_2008_simulation_benchmark.py`).
+  - Added tests for fixed-pH acid-base speciation without `carbonate_system` (`tests/test_bioenergetic_reactions.py`) and upper-boundary-referenced compaction velocities and fluxes (`tests/test_dynamic_sedimentation_and_porosity.py`).
+
+### Changed
+
+- **Compaction-Referenced Examples & Reference Data (`src/mantis/examples/`)**:
+  - Updated `SimpleFe/run_simplefe.py` to specify the surface sedimentation rate `w="0.2808 cm/yr"` (equivalent to `w_inf = 0.1404 cm/yr` with `phi_top = 0.90` and `phi_bottom = 0.80`).
+  - Regenerated reference outputs for `SimpleFe` (`run_simplefe_reference.csv`, `run_simplefe.svg`) and `Luff_and_Wallmann_2003` (`run_luff_model_reference.csv`).
+
+### Fixed
+
+- **Compaction Velocity Boundary Convention (`diff_lib.py`)**:
+  - Updated `compute_compaction_face_fluxes` and `compute_compaction_velocities` so that, when porosity varies with depth and `w` is uniform (with `dphi_dt is None`), `w` is interpreted as the surface sedimentation rate `w_0` at `z = 0` (`phi_top = phi[0]`) rather than the deep burial velocity `w_inf`, deriving `w_inf = w_0 * (1 - phi_top) / (1 - phi_inf)`, `w_solid(z) = w_0 * (1 - phi_top) / (1 - phi(z))`, and `w_pw(z) = (phi_inf * w_inf - advection * phi_top) / phi(z)`.
+- **Acid-Base & Dynamic Speciation Under Fixed pH (`model.py`, `monolithic_solver.py`, `diff_lib.py`)**:
+  - Extended `has_dynamic_speciation` detection to include `acid_base` systems (case-insensitively) and non-carbonate equilibrium/alias species with explicit `fraction` definitions, and evaluated `evaluate_acid_base_speciation` before initial solver snapshots as well as during monolithic solver rate evaluations and step synchronization.
+  - Broadcast scalar `pH` values and scalar acid-base/complexation fractions to the model grid shape, and added missing-value guards when populating subspecies concentrations.
+- **Generated Equation System Subspecies & Shape Handling (`generate_equation_system.py`)**:
+  - Simplified subspecies lookup so any subspecies (`sp_tok != p_sp`) resolves `c.<sp_tok>` when present and otherwise falls back to its parent species multiplied by its speciation factor (not only carbonate subspecies under `DIC`).
+  - Skipped scalar and 0-D entries when initializing `LHS`, `RHS`, `RATES`, and `CROSS` arrays.
+
 ## [0.12.1] - 2026-12-18
 
 ### Added
