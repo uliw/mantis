@@ -524,3 +524,50 @@ def test_server_mode_dynamic_w_and_age_coupled_porosity(tmp_path, monkeypatch):
     res = res_holder[0]
     assert res.mp.w == pytest.approx(0.0025 / SEC_PER_YR)
     assert np.max(res.mp.phi.value) <= 0.880001
+
+
+# ---------------------------------------------------------------------------
+# 5. Surface-Referenced Sedimentation Rate w_0 Under Compaction
+# ---------------------------------------------------------------------------
+
+
+def test_compaction_velocities_referenced_to_upper_boundary():
+    """Verify w is interpreted as surface sedimentation rate w_0 at z = 0 (phi_top = phi[0])."""
+    from mantis.diff_lib import (
+        compute_compaction_face_fluxes,
+        compute_compaction_velocities,
+    )
+
+    z = np.linspace(0.0, 2.0, 101)
+    phi_top = 0.50
+    phi_bot = 0.39
+    phi = phi_bot + (phi_top - phi_bot) * np.exp(-0.9 * z)
+    w_0 = 0.005 / SEC_PER_YR  # 0.50 cm/yr at z = 0
+    adv = 0.0
+
+    w_pw, w_solid = compute_compaction_velocities(w_0, adv, phi)
+    F_pw, F_solid, w_pw_f, w_solid_f = compute_compaction_face_fluxes(w_0, adv, phi)
+
+    expected_w_inf = w_0 * (1.0 - phi[0]) / (1.0 - phi[-1])
+    expected_F_solid = (1.0 - phi[0]) * w_0
+    expected_F_pw = phi[-1] * expected_w_inf
+
+    # Upper-boundary sedimentation rate matches w_0 identically
+    assert np.isclose(w_solid[0], w_0, rtol=1e-12)
+    # Deep compacted burial velocity matches w_inf = w_0 * (1 - phi_top) / (1 - phi_bot)
+    assert np.isclose(w_solid[-1], expected_w_inf, rtol=1e-12)
+    assert np.isclose(w_pw[-1], expected_w_inf, rtol=1e-12)
+    # Solid and porewater fluxes are constant everywhere
+    assert np.allclose((1.0 - phi) * w_solid, expected_F_solid, rtol=1e-12)
+    assert np.allclose(phi * w_pw, expected_F_pw, rtol=1e-12)
+    # Face-flux helper agrees identically with cell-velocity helper in steady state
+    assert np.allclose(F_solid, expected_F_solid, rtol=1e-12)
+    assert np.allclose(F_pw, expected_F_pw, rtol=1e-12)
+    assert np.allclose(w_solid_f, w_solid, rtol=1e-12)
+    assert np.allclose(w_pw_f, w_pw, rtol=1e-12)
+
+    # With external advection, porewater flux shifts by -phi_top * advection
+    adv_flow = 0.10 / SEC_PER_YR
+    w_pw_adv, w_solid_adv = compute_compaction_velocities(w_0, adv_flow, phi)
+    assert np.isclose(w_solid_adv[0], w_0, rtol=1e-12)
+    assert np.allclose(phi * w_pw_adv, expected_F_pw - phi[0] * adv_flow, rtol=1e-12)
