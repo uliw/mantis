@@ -1644,7 +1644,7 @@ class DiageneticModel:
 
         has_dynamic_spec = False
         for sys_cfg in speciation_defs.values():
-            if sys_cfg.get("type") == "complexation":
+            if str(sys_cfg.get("type", "")).lower() in ("complexation", "acid_base"):
                 has_dynamic_spec = True
                 break
         if not has_dynamic_spec:
@@ -1652,7 +1652,14 @@ class DiageneticModel:
                 if not isinstance(sp_meta, dict) or "isotope_of" in sp_meta:
                     continue
                 frac_expr = sp_meta.get("fraction")
-                if isinstance(frac_expr, str) and _expression_is_state_dependent(frac_expr, species_defs, mp=self.mp):
+                if (
+                    isinstance(frac_expr, str)
+                    and _expression_is_state_dependent(frac_expr, species_defs, mp=self.mp)
+                ) or (
+                    not is_carbonate
+                    and frac_expr is not None
+                    and (sp_meta.get("equilibrium_of") or sp_meta.get("alias_of"))
+                ):
                     has_dynamic_spec = True
                     break
         self.mp.has_dynamic_speciation = has_dynamic_spec
@@ -2599,6 +2606,7 @@ class DiageneticModel:
         # Import diff_lib module for diff_coeff functions
         import mantis.diff_lib as diff_lib_mod
         from mantis.diff_lib import (
+            evaluate_acid_base_speciation,
             evaluate_mixed_phase_fractions,
             is_mixed_species_dynamic,
             resolve_mixed_isotope_alpha,
@@ -2947,6 +2955,10 @@ class DiageneticModel:
         # Restore state if specified
         if self.mp.state_data:
             read_state(c, self.mp.state_data)
+
+        # Evaluate equilibrium acid-base/complexation sub-species under fixed pH before solver snapshots c_numpy
+        if not is_carbonate and getattr(self.mp, "has_dynamic_speciation", False):
+            evaluate_acid_base_speciation(c, self.mp)
 
         # Evaluate mixed-phase dissolved/sorbed fractions & isotope companions from initial state
         evaluate_mixed_phase_fractions(c, self.mp, update_mp=True)
