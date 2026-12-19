@@ -1974,7 +1974,11 @@ def run_non_steady_state_solver_monolithic(
         """Evaluates bulk reaction rates for a given concentration state."""
         for s_idx, s_name in enumerate(mono_system.species_names):
             c_numpy[s_name].value[:] = u_eval[:, s_idx]
-        if mono_system.dynamic_mixed_indices or mono_system.has_species_resolved_diffusion:
+        if (
+            mono_system.dynamic_mixed_indices
+            or mono_system.has_species_resolved_diffusion
+            or getattr(mp_numpy, "has_dynamic_speciation", False)
+        ):
             evaluate_acid_base_speciation(c_numpy, mp_numpy)
         if mono_system.dynamic_mixed_indices:
             evaluate_mixed_phase_fractions(
@@ -2351,7 +2355,11 @@ def run_non_steady_state_solver_monolithic(
                 mp.sediment_age = age_old_arr.copy()
             mono_system.sync_to_variables(u_curr)
             mono_system.u_curr[:] = u_curr
-            if mono_system.dynamic_mixed_indices or mono_system.has_species_resolved_diffusion:
+            if (
+                mono_system.dynamic_mixed_indices
+                or mono_system.has_species_resolved_diffusion
+                or getattr(mp, "has_dynamic_speciation", False)
+            ):
                 evaluate_acid_base_speciation(c, mp)
             if mono_system.dynamic_mixed_indices:
                 evaluate_mixed_phase_fractions(
