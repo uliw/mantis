@@ -1459,12 +1459,10 @@ class EquationSystemGenerator:
             p_sp = sp_entry.transport_parent if sp_entry is not None else self.validator.get_parent_species(sp_tok)
             if sp_tok in ("CO2", "HCO3", "CO3") and p_sp not in self.validator.valid_species and "DIC" in self.validator.valid_species:
                 p_sp = "DIC"
-            if (
-                self.validator.is_carbonate
-                and sp_entry is not None
-                and sp_entry.is_carbonate_subspecies
-                and p_sp == "DIC"
-            ):
+            if sp_tok != p_sp:
+                spec = self.validator.get_speciation_factor_expr(sp_tok)
+                if spec:
+                    return f'(getattr(c, "{sp_tok}") if hasattr(c, "{sp_tok}") else (getattr(c, "{p_sp}") * {spec}))'
                 return f'(getattr(c, "{sp_tok}") if hasattr(c, "{sp_tok}") else getattr(c, "{p_sp}"))'
             spec = self.validator.get_speciation_factor_expr(sp_tok)
             return f'getattr(c, "{p_sp}")' if not spec else f'(getattr(c, "{p_sp}") * {spec})'
@@ -1694,12 +1692,10 @@ class EquationSystemGenerator:
             p_sp = sp_entry.transport_parent if sp_entry is not None else self.validator.get_parent_species(sp_tok)
             if sp_tok in ("CO2", "HCO3", "CO3") and p_sp not in self.validator.valid_species and "DIC" in self.validator.valid_species:
                 p_sp = "DIC"
-            if (
-                self.validator.is_carbonate
-                and sp_entry is not None
-                and sp_entry.is_carbonate_subspecies
-                and p_sp == "DIC"
-            ):
+            if sp_tok != p_sp:
+                spec = self.validator.get_speciation_factor_expr(sp_tok)
+                if spec:
+                    return f'(getattr(c, "{sp_tok}") if hasattr(c, "{sp_tok}") else (getattr(c, "{p_sp}") * {spec}))'
                 return f'(getattr(c, "{sp_tok}") if hasattr(c, "{sp_tok}") else getattr(c, "{p_sp}"))'
             spec = self.validator.get_speciation_factor_expr(sp_tok)
             return f'getattr(c, "{p_sp}")' if not spec else f'(getattr(c, "{p_sp}") * {spec})'
@@ -2851,7 +2847,15 @@ class EquationSystemGenerator:
             '    RATES = {}',
             '    CROSS = {}',
             '    for sp in getattr(mp, "species_list", list(c.keys())):',
-            '        shape = c[sp].shape if hasattr(c[sp], "shape") else (len(c[sp]),)',
+            '        _sp_val = c[sp]',
+            '        if hasattr(_sp_val, "shape"):',
+            '            if len(_sp_val.shape) == 0:',
+            '                continue',
+            '            shape = _sp_val.shape',
+            '        elif hasattr(_sp_val, "__len__"):',
+            '            shape = (len(_sp_val),)',
+            '        else:',
+            '            continue',
             '        LHS[sp] = np.zeros(shape, dtype=np.float64)',
             '        RHS[sp] = np.zeros(shape, dtype=np.float64)',
             '        RATES[sp] = np.zeros(shape, dtype=np.float64)',
