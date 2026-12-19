@@ -1,0 +1,2 @@
+This is the bioenergetic model of Dale et al. 2008, http://dx.doi.org/10.1111/j.1574-6976.2001.tb00576.x 
+The comparison data used in this example was digitized from Fig. 2 in their paper. It is likely that the differences between MANTIS derived data, and digitized data is due to the limited resolution of Fig. 2

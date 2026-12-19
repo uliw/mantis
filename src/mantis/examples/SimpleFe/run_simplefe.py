@@ -57,7 +57,8 @@ Key Physics & Geochemical Formulations:
         phi(z) = phi_bottom + (phi_top - phi_bottom) * exp(-z / z_decay)
     with phi_top = 0.90, phi_bottom = 0.80, and decay depth = 2.0 cm (half-drop depth = 1.386 cm).
   • Burial Advection: Solid sediment burial velocity is coupled to porosity compaction to conserve
-    solid mass: w_s(z) = w_inf * (1 - phi_inf) / (1 - phi(z)), with w_inf = 0.1404 cm/yr.
+    solid mass: w_s(z) = w_0 * (1 - phi_top) / (1 - phi(z)). Surface sedimentation rate w_0 = 0.2808 cm/yr
+    corresponds to Du (2023) Table 6 deep burial velocity w_inf = 0.1404 cm/yr (phi_top = 0.90, phi_bottom = 0.80).
   • Bioturbation: Macrofaunal particle mixing follows an exponential decay with depth:
         Db(z) = Db0 * exp(-z / x_atten)
     with Db0 = 10 cm^2/yr and e-folding attenuation depth x_atten = 3.0 cm.
@@ -104,7 +105,7 @@ def main():
         temp=[5.0, 5.0],
         salinity=35.0,
         pressure=50.0,
-        w="0.1404 cm/yr",  # Deep burial velocity: w_inf = Fsed / rho_s / (1 - phi_bottom)
+        w="0.2808 cm/yr",  # Surface sedimentation rate equivalent to w_inf = 0.1404 cm/yr (phi_top=0.90, phi_bot=0.80)
         # Diffusive Boundary Layer (DBL): in Du (2023) Table 1 & Table 6, DBL delta = 0.05 cm
         # is only specified for SO4 (which has Robin BC with DBL in SedTrace).
         # TCO2, TH2S, and TFe have Dirichlet BCs at the sediment-water interface without DBL.
