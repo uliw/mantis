@@ -570,25 +570,6 @@ def get_l_mass(m, d, r):
     return (1000.0 * m) / ((d + 1000.0) * r + 1000.0)
 
 
-def get_total_s_export(df, VCDT=None):
-    """Calculate the total sulfur and delta34S at the bottom of the column.
-
-    Uses the logic as defined in run_fipy.py.
-    """
-    if VCDT is None:
-        raise ValueError("Isotope standard ratio (VCDT) must be provided to get_total_s_export.")
-    phi = df.phi.iloc[-1]
-    s = phi * (df.c_SO4.iloc[-1] + df.c_h2s.iloc[-1]) + (1 - phi) * (
-        df.c_S0.iloc[-1] + df.c_FeS.iloc[-1] + 2 * df.c_FeS2.iloc[-1]
-    )
-    s32 = phi * (df.c_SO4_32.iloc[-1] + df.c_h2s_32.iloc[-1]) + (1 - phi) * (
-        df.c_S0_32.iloc[-1] + df.c_FeS_32.iloc[-1] + df.c_FeS2_32.iloc[-1]
-    )
-    h = s - s32
-    d34s = np.where(s32 < 0.001, np.nan, 1000 * (h / s32 - VCDT) / VCDT)
-    return float(s), float(d34s)
-
-
 def relax_solution(curr_sol, last_sol, fraction):
     """Blend two solution vectors.
 
@@ -2671,6 +2652,7 @@ def get_total_delta(
 
     std_ratio = None
     std_elem: str | None = None
+    iso_stds: dict[str, Any] = {}
     if isinstance(std_arg, (int, float, np.floating, np.integer)):
         std_ratio = float(std_arg)
     elif isinstance(std_arg, str):
@@ -2680,8 +2662,10 @@ def get_total_delta(
             std_ratio = None
 
         if std_ratio is None:
-            iso_stds = getattr(mp, "isotope_standards", {})
-            if isinstance(iso_stds, dict):
+            raw_iso_stds = getattr(mp, "isotope_standards", {})
+            if isinstance(raw_iso_stds, dict):
+                iso_stds = raw_iso_stds
+            if iso_stds:
                 if std_arg in iso_stds:
                     entry = iso_stds[std_arg]
                     if isinstance(entry, dict) and "ratio" in entry:
@@ -2728,6 +2712,23 @@ def get_total_delta(
             f"[MANTIS ERROR] Expected species to be a string or sequence of strings, got {type(species).__name__}"
         )
 
+    if not species_list:
+        raise ValueError(
+            "[MANTIS ERROR] Empty species list provided to get_total_delta."
+        )
+
+    # Reject duplicate species so a pool is never silently double-counted
+    seen_species: set[str] = set()
+    duplicate_species: list[str] = []
+    for sp in species_list:
+        if sp in seen_species and sp not in duplicate_species:
+            duplicate_species.append(sp)
+        seen_species.add(sp)
+    if duplicate_species:
+        raise ValueError(
+            f"[MANTIS ERROR] Duplicate species in species list: {duplicate_species}."
+        )
+
     phi_val = getattr(mp.phi, "value", mp.phi)
     if index is not None and hasattr(phi_val, "__getitem__"):
         try:
@@ -2767,59 +2768,125 @@ def get_total_delta(
     if not isinstance(species_defs, dict):
         species_defs = {}
 
+    from mantis.chemistry import get_element_stoichiometry, parse_formula
+
+    def _list_available_species(container: Any) -> list[str]:
+        if isinstance(container, dict):
+            raw_keys = list(container.keys())
+        elif hasattr(container, "__dict__"):
+            raw_keys = list(vars(container).keys())
+        else:
+            raw_keys = []
+        return sorted(str(k) for k in raw_keys if not str(k).startswith("_"))
+
+    _elem_suffix_map: dict[str, list[str]] = {
+        "S": ["_S32", "_32"],
+        "C": ["_C12", "_12"],
+        "O": ["_O18", "_18"],
+        "N": ["_N14", "_14"],
+    }
+
     s_tot = 0.0
     s_iso = 0.0
     processed_count = 0
+    invalid_reasons: list[str] = []
+    valid_entries: list[tuple[str, dict[str, Any], Any, str, Any]] = []
 
     for sp in species_list:
         meta = species_defs.get(sp, {})
+        if not isinstance(meta, dict):
+            meta = {}
 
         # 1. Base concentration
         val_base_raw = _get_c_val(c, sp)
         if val_base_raw is None:
             if is_default_species:
                 continue
-            raise KeyError(f"[MANTIS ERROR] Species '{sp}' not found in concentration object c.")
+            invalid_reasons.append(f"Species '{sp}' not found in concentration object c")
+            continue
 
-        c_base = _extract_at_index(val_base_raw, index)
+        # 2. Check formula element consistency when std_elem is known
+        raw_formula = meta.get("formula")
+        if std_elem and isinstance(raw_formula, str) and raw_formula.strip():
+            try:
+                chem = parse_formula(raw_formula)
+                if std_elem not in chem.elements:
+                    if is_default_species:
+                        continue
+                    invalid_reasons.append(
+                        f"Species '{sp}' (formula '{raw_formula}') does not contain element '{std_elem}'"
+                    )
+                    continue
+            except Exception:
+                pass
 
-        # 2. Companion isotope concentration
+        # 3. Companion isotope concentration
         iso_name = None
+        iso_mismatch_desc: str | None = None
         iso_dict = meta.get("isotopes")
         if isinstance(iso_dict, dict):
             for cand_iso, cand_ref in iso_dict.items():
-                if cand_ref == std_arg or cand_iso == std_arg:
+                if cand_ref == std_arg or cand_iso == std_arg or (std_elem and cand_ref == std_elem):
                     iso_name = cand_iso
                     break
                 entry = iso_stds.get(cand_ref, {})
-                if isinstance(entry, dict) and (entry.get("element") == std_arg or cand_ref == std_arg):
+                if isinstance(entry, dict) and (
+                    entry.get("element") == std_arg
+                    or (std_elem and entry.get("element") == std_elem)
+                    or cand_ref == std_arg
+                ):
                     iso_name = cand_iso
                     break
-            if not iso_name and len(iso_dict) == 1:
-                iso_name = next(iter(iso_dict.keys()))
+            if not iso_name:
+                if len(iso_dict) == 1 and std_elem is None:
+                    iso_name = next(iter(iso_dict.keys()))
+                elif iso_dict:
+                    iso_mismatch_desc = (
+                        f"Species '{sp}' has isotopes {iso_dict}, none matching "
+                        f"standard '{std_arg}'"
+                        + (f" (element '{std_elem}')" if std_elem else "")
+                    )
+
+        if iso_mismatch_desc is not None:
+            if is_default_species:
+                continue
+            invalid_reasons.append(iso_mismatch_desc)
+            continue
 
         if not iso_name:
             iso_name = meta.get("isotope")
         if not iso_name:
-            candidates = [f"{sp}_S32", f"{sp}_32", f"{sp}_12", f"{sp}_18"]
+            suffixes = _elem_suffix_map.get(std_elem, ["_S32", "_32", "_12", "_18"]) if std_elem else ["_S32", "_32", "_12", "_18"]
+            candidates = [f"{sp}{suf}" for suf in suffixes]
             for cand in candidates:
                 if _get_c_val(c, cand) is not None:
                     iso_name = cand
                     break
             if not iso_name:
-                iso_name = f"{sp}_S32"
+                iso_name = candidates[0]
 
         val_iso_raw = _get_c_val(c, iso_name)
         if val_iso_raw is None:
             if is_default_species:
                 continue
-            raise KeyError(
-                f"[MANTIS ERROR] Isotope companion '{iso_name}' for species '{sp}' not found in concentration object c."
+            invalid_reasons.append(
+                f"Isotope companion '{iso_name}' for species '{sp}' not found in concentration object c"
             )
+            continue
 
+        valid_entries.append((sp, meta, val_base_raw, iso_name, val_iso_raw))
+
+    if invalid_reasons:
+        avail = _list_available_species(c)
+        avail_msg = f" Available species in c: {avail}." if avail else ""
+        details = "; ".join(invalid_reasons)
+        raise KeyError(f"[MANTIS ERROR] Invalid species for get_total_delta: {details}.{avail_msg}")
+
+    for sp, meta, val_base_raw, _iso_name, val_iso_raw in valid_entries:
+        c_base = _extract_at_index(val_base_raw, index)
         c_iso = _extract_at_index(val_iso_raw, index)
 
-        # 3. Phase weighting (liquid scaled by phi, solid by 1-phi)
+        # 4. Phase weighting (liquid scaled by phi, solid by 1-phi)
         phase = str(meta.get("phase", "")).lower()
         if phase in ("solid", "particulate"):
             is_solid = True
@@ -2832,11 +2899,9 @@ def get_total_delta(
 
         weight = f_s if is_solid else phi
 
-        # 4. Stoichiometry:
+        # 5. Stoichiometry:
         # Resolve element atom count from explicit stoichiometry or parsed chemical formula.
         # Companion isotopes are tracked per single atom, so they receive 1 * [c_iso].
-        from mantis.chemistry import get_element_stoichiometry
-
         stoich = get_element_stoichiometry(meta, std_elem)
         if stoich == 1.0 and "stoichiometry" not in meta and "formula" not in meta and std_elem:
             stoich = get_element_stoichiometry({"formula": sp}, std_elem)
