@@ -15,12 +15,18 @@ General Public License for more details.
 You should have received a copy of the GNU General Public License
 along with this program.  If not, see <https://www.gnu.org/licenses/>.
 """
+
 """MANTIS: A Monolithic Assembly of Nonlinear Transport Interactions Solver."""
 
 import sys
 
 import mantis.plot_data_new as _plot_data_new
-from mantis.diff_lib import get_flux, make_grid_from_sections, get_total_delta
+from mantis.diff_lib import (
+    get_flux,
+    make_grid_from_sections,
+    get_total_delta,
+    check_reactant_coexistence,
+)
 from mantis.errors import (
     FilePathError,
     InputFileError,
@@ -68,5 +74,5 @@ __all__ = [
     "FilePathError",
     "SolverError",
     "get_total_delta",
+    "check_reactant_coexistence",
 ]
-
