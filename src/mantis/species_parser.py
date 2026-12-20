@@ -37,6 +37,11 @@ _default_ureg = pint.UnitRegistry()
 
 
 CANONICAL_BC_TYPES = {"Dirichlet", "Neumann", "Robin"}
+_BC_TARGET_UNITS = {
+    "Dirichlet": "mol/m^3",
+    "Robin": "mol/(m^2 * second)",
+    "Neumann": "mol/m^4",
+}
 
 
 def _find_definition_location(var_name: str = "isotope_standards", key: str | None = None) -> str | None:
@@ -241,15 +246,14 @@ def parse_boundary_condition(
     elif isinstance(raw_val, str):
         if ureg is None:
             ureg = _default_ureg
+        target_unit = _BC_TARGET_UNITS[bc_type]
         try:
             q_val = ureg(raw_val)
-            if any(time_u in raw_val for time_u in ("yr", "year", "second", "s", "day", "hour")):
-                val = float(q_val.to("mol/(m^2 * second)").magnitude)
-            else:
-                val = float(q_val.to("mol/m^3").magnitude)
+            val = float(q_val.to(target_unit).magnitude)
         except Exception as e:
             print(
-                f"\n[MANTIS ERROR] Failed to parse unit string '{raw_val}' in '{location}' for '{sp_name}': {e}\n",
+                f"\n[MANTIS ERROR] Failed to parse unit string '{raw_val}' for {bc_type} in '{location}' "
+                f"for '{sp_name}' (expected units compatible with '{target_unit}'): {e}\n",
                 file=sys.stderr,
             )
             sys.exit(1)
