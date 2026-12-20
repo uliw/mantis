@@ -132,7 +132,7 @@ reactions = [
         # "limiters": ["O2_H2S_tot"],
         "isotope_species": {"SO4": "SO4_S32", "H2S_tot": "H2S_tot_S32", "HS": "HS_S32"},
         "isotope_fractionation": {
-            "HS_S32 to S0_S32": ["H2S_tot_O2_alpha", "H2S_tot_alpha"]
+            "HS_S32 to SO4_S32": ["H2S_tot_O2_alpha", "H2S_tot_alpha"]
         },
     },
     {
