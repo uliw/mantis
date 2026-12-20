@@ -693,6 +693,7 @@ class DiageneticModel:
             * ``use_numerical_jacobian`` (bool, default=False): Fall back to finite-difference numerical Jacobian.
             * ``blas_threads`` (int or None, default=None): Max BLAS/LAPACK threads during linear solves (``None`` = auto policy).
             * ``check_reactant_coexistence`` (bool, default=False): Verify mutual exclusivity of designated reactants.
+            * ``grid_diagnostics`` (bool, default=False): Force printing the post-simulation grid coarsening report even if cell savings are <= 35%.
 
             **Live Video Recording**
             * ``video_dt`` (float, str, or None, default=None): Time interval between video frames (e.g. ``'10 yr'``).
@@ -728,6 +729,8 @@ class DiageneticModel:
                 self.p_dict["dt_tolerance"] = f_val
             elif key == "check_reactant_coexistence":
                 self.p_dict["check_reactant_coexistence"] = bool(val)
+            elif key == "grid_diagnostics":
+                self.p_dict["grid_diagnostics"] = bool(val)
             elif key in ("diffusive_boundary_layer", "dbl"):
                 if val is None or val == 0.0 or val == 0:
                     self.p_dict["diffusive_boundary_layer"] = 0.0
@@ -3092,6 +3095,7 @@ class DiageneticModel:
                     k=self._k,
                     D_mol=self._D_mol,
                     verbose=True,
+                    force_grid_report=bool(getattr(self.mp, "grid_diagnostics", False)),
                 )
             except Exception as e:
                 print(f"[Warning] Reactant coexistence diagnostic failed: {e}")
