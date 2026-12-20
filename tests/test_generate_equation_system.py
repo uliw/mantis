@@ -886,3 +886,58 @@ species = {
         for i_idx, sp_i in enumerate(sp_order):
             J_fd[:, i_idx, j_idx] = (r_plus[sp_i] - rates[sp_i]) / eps
     assert np.allclose(J_ana, J_fd, rtol=1e-6, atol=1e-9)
+
+
+def test_validation_catches_missing_k_value_name():
+    """Verify that omitting k_value_name fails validation instead of generating None."""
+    validator = ReactionSystemValidator(
+        species_path=SPECIES_FILE,
+        constants_path=CONSTANTS_FILE,
+        limiters_path=LIMITERS_FILE,
+    )
+    rxn = {
+        "reaction_name": "missing_k_rxn",
+        "reaction": "POC_fast + O2 -> CO2 + H2O",
+    }
+    errors = validator.validate_reaction(rxn)
+    assert any("k_value_name" in e for e in errors)
+
+
+def test_validation_catches_unknown_isotope_alpha_constant():
+    """Verify that undefined alpha constants in isotope_fractionation fail validation."""
+    validator = ReactionSystemValidator(
+        species_path=SPECIES_FILE,
+        constants_path=CONSTANTS_FILE,
+        limiters_path=LIMITERS_FILE,
+    )
+    rxn = {
+        "reaction_name": "bad_alpha_rxn",
+        "reaction": "2 POC_fast + SO4^2- + 2 H+ -> 2 CO2 + H2S_tot + 2 H2O",
+        "k_value_name": "POC_fast",
+        "isotope_fractionation": {"SO4_S32 to H2S_tot_S32": ["nonexistent_alpha"]},
+    }
+    errors = validator.validate_reaction(rxn)
+    assert any("nonexistent_alpha" in e for e in errors)
+
+
+def test_validation_catches_duplicate_reaction_names():
+    """Verify that duplicate reaction_name entries fail validation."""
+    validator = ReactionSystemValidator(
+        species_path=SPECIES_FILE,
+        constants_path=CONSTANTS_FILE,
+        limiters_path=LIMITERS_FILE,
+    )
+    rxns = [
+        {
+            "reaction_name": "dup_rxn",
+            "reaction": "POC_fast + O2 -> CO2 + H2O",
+            "k_value_name": "POC_fast",
+        },
+        {
+            "reaction_name": "dup_rxn",
+            "reaction": "POC_slow + O2 -> CO2 + H2O",
+            "k_value_name": "POC_slow",
+        },
+    ]
+    errors = validator.validate_reactions(rxns)
+    assert any("Duplicate reaction_name" in e for e in errors)
