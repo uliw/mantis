@@ -3422,6 +3422,119 @@ def calculate_fractionated_rate_coeff(
 calculate_fractionated_coeff_32 = calculate_fractionated_rate_coeff
 
 
+def calculate_disproportionation_branch_coeffs(
+    coeff_base: Any,
+    c_total: Any,
+    c_iso: Any,
+    branch_shares: dict[str, float],
+    branch_alphas: dict[str, Any],
+    eps: float = 1e-30,
+    stoich: float = 1.0,
+    rtol: float = 5e-4,
+    reaction_name: str = "",
+) -> dict[str, np.ndarray]:
+    """Calculate light-isotope rate coefficients for disproportionation product branches.
+
+    Under disproportionation, the reactant pool is consumed unfractionated at
+    ``coeff_base`` and partitioned across product branches with stoichiometric
+    atomic shares ``branch_shares`` (summing to 1.0).
+
+    Fractionation factors follow the standard MANTIS convention:
+    ``alpha_j = k_light,j / k_heavy,j = R_reactant / R_product,j``
+    (``alpha > 1`` depletes branch ``j`` in the heavy isotope; ``alpha < 1`` enriches it).
+
+    If ``M - 1`` branches are specified, the remaining branch coefficient is
+    computed as ``coeff_base - sum(other_branch_coeffs)`` for exact light-isotope
+    flux conservation. If all ``M`` branches are specified, mass balance is
+    checked against ``|sum(w_j / alpha_j) - 1| <= rtol`` before computing the
+    final branch by exact complement to eliminate numerical drift.
+    """
+    rxn_label = f" in reaction '{reaction_name}'" if reaction_name else ""
+    if len(branch_shares) < 2:
+        raise ValueError(
+            f"Disproportionation requires at least 2 product branches{rxn_label}, "
+            f"got {len(branch_shares)}."
+        )
+    if not branch_alphas:
+        raise ValueError(
+            f"At least one branch fractionation factor must be specified{rxn_label}."
+        )
+    unknown_branches = [p for p in branch_alphas if p not in branch_shares]
+    if unknown_branches:
+        raise ValueError(
+            f"Unknown disproportionation product branch(es) {unknown_branches}{rxn_label}; "
+            f"expected a subset of {list(branch_shares.keys())}."
+        )
+
+    share_list = list(branch_shares.keys())
+    unspecified = [p for p in share_list if p not in branch_alphas]
+    if len(unspecified) > 1:
+        raise ValueError(
+            f"Disproportionation with {len(share_list)} product branches requires at least "
+            f"{len(share_list) - 1} fractionation factor(s){rxn_label}; "
+            f"missing branches: {unspecified}."
+        )
+
+    for p, alpha_val in branch_alphas.items():
+        alpha_arr = np.asarray(alpha_val, dtype=float)
+        if np.any(alpha_arr <= 0.0):
+            raise ValueError(
+                f"Fractionation factor for branch '{p}' must be positive{rxn_label}, "
+                f"got {alpha_val!r}."
+            )
+
+    if len(unspecified) == 0:
+        weighted_inv = sum(
+            float(branch_shares[p]) / np.asarray(branch_alphas[p], dtype=float)
+            for p in share_list
+        )
+        max_err = float(np.max(np.abs(weighted_inv - 1.0)))
+        if max_err > rtol:
+            alpha_summary = ", ".join(
+                f"{p}: share={branch_shares[p]:.4g}, alpha={float(np.mean(branch_alphas[p])):.6f}"
+                for p in share_list
+            )
+            raise ValueError(
+                f"Disproportionation isotope mass imbalance{rxn_label}: "
+                f"sum(w_j / alpha_j) deviates from 1.0 by {max_err * 1000.0:.3f} mUr "
+                f"(tolerance {rtol * 1000.0:.3f} mUr). Branches: {alpha_summary}."
+            )
+        complement_branch = share_list[-1]
+    else:
+        complement_branch = unspecified[0]
+
+    coeff_base_arr = np.asarray(coeff_base, dtype=float)
+    coeffs: dict[str, np.ndarray] = {}
+    sum_primary = np.zeros_like(coeff_base_arr, dtype=float)
+
+    for p in share_list:
+        if p == complement_branch:
+            continue
+        w_p = float(branch_shares[p])
+        c_p = np.asarray(
+            calculate_fractionated_rate_coeff(
+                coeff_base_arr * w_p,
+                c_total,
+                c_iso,
+                branch_alphas[p],
+                eps=eps,
+                stoich=stoich,
+            ),
+            dtype=float,
+        )
+        coeffs[p] = c_p
+        sum_primary = sum_primary + c_p
+
+    comp_coeff = coeff_base_arr - sum_primary
+    if np.any(comp_coeff < -1e-12 * np.abs(coeff_base_arr) - 1e-30):
+        raise ValueError(
+            f"Unphysical disproportionation fractionation factor(s){rxn_label}: "
+            f"complementary branch '{complement_branch}' rate coefficient would be negative."
+        )
+    coeffs[complement_branch] = np.maximum(comp_coeff, 0.0)
+    return coeffs
+
+
 def partition_equilibrium_isotope(
     c_iso, frac_target, frac_other, alpha_eq, eps=1e-30
 ):
