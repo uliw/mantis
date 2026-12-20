@@ -271,3 +271,33 @@ def test_invalid_speciation_type_fails(capsys):
     assert "[MANTIS ERROR]" in captured.err
     assert "invalid type 'quantum_field'" in captured.err
 
+
+def test_boundary_condition_unit_strings():
+    """Verify Dirichlet, Robin, and Neumann unit strings dispatch by BC type."""
+    from mantis.species_parser import parse_boundary_condition
+
+    bc_type, val, _ = parse_boundary_condition({"Dirichlet": "5 umol/liters"}, "Mn2+", "bc_top")
+    assert bc_type == "Dirichlet"
+    assert val == pytest.approx(0.005)
+
+    bc_type, val, _ = parse_boundary_condition({"Robin": "1 mol/(m^2 * second)"}, "POC", "bc_top")
+    assert bc_type == "Robin"
+    assert val == pytest.approx(1.0)
+
+    bc_type, val, _ = parse_boundary_condition({"Neumann": "2 mol/m^4"}, "SO4", "bc_bot")
+    assert bc_type == "Neumann"
+    assert val == pytest.approx(2.0)
+
+
+def test_dirichlet_amount_unit_fails_with_clear_error(capsys):
+    """Amount-only units like '0 umol' for Dirichlet must fail with expected target unit."""
+    from mantis.species_parser import parse_boundary_condition
+
+    with pytest.raises(SystemExit):
+        parse_boundary_condition({"Dirichlet": "0 umol"}, "Mn2+", "bc_top")
+    captured = capsys.readouterr()
+    assert "[MANTIS ERROR]" in captured.err
+    assert "Dirichlet" in captured.err
+    assert "mol/m^3" in captured.err
+
+
