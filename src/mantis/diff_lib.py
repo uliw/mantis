@@ -1850,6 +1850,7 @@ def check_reactant_coexistence(
     threshold_rel: float = 0.05,
     min_cells_resolved: int = 3,
     verbose: bool = True,
+    force_grid_report: bool = False,
 ) -> list[dict]:
     """Analyze post-simulation concentration profiles for numerical reactant co-existence.
 
@@ -2150,12 +2151,194 @@ def check_reactant_coexistence(
             if verbose:
                 print(msg)
 
-    if verbose and not warnings_found:
-        print(
-            "[CHECK PASSED] All tested reaction fronts are adequately resolved (no numerical co-existence detected)."
+    if (force_grid_report and results) or (verbose and not warnings_found and results):
+        recommend_grid_setup(
+            mesh_or_z=mesh_or_z,
+            front_results=results,
+            verbose=True if force_grid_report else verbose,
+            force=force_grid_report,
         )
 
     return results
+
+
+def recommend_grid_setup(
+    mesh_or_z,
+    front_results: list[dict],
+    target_cells_per_front: int = 8,
+    min_savings_fraction: float = 0.35,
+    front_padding_factor: float = 0.5,
+    growth_ratio: float = 1.25,
+    verbose: bool = True,
+    force: bool = False,
+) -> dict | None:
+    """Recommend a coarsened ``grid_setup`` when active reaction fronts are over-resolved.
+
+    Builds contiguous ``[start, stop, start_dz, stop_dz]`` sections compatible with
+    :func:`make_grid_from_sections` and only emits a message when the recommended grid
+    reduces the cell count by more than ``min_savings_fraction`` (default 35%).
+
+    Parameters
+    ----------
+    mesh_or_z : Mesh1D, np.ndarray, or tuple
+        FiPy 1D Mesh object, 1D numpy array of cell center coordinates (z in meters),
+        or tuple (z, dz).
+    front_results : list of dict
+        Diagnostic list returned by :func:`check_reactant_coexistence`.
+    target_cells_per_front : int, default=8
+        Desired number of grid cells spanning each active reaction front.
+    min_savings_fraction : float, default=0.35
+        Minimum fractional cell-count reduction required to emit a recommendation.
+    front_padding_factor : float, default=0.5
+        Fraction of each front's width to pad on both sides.
+    growth_ratio : float, default=1.25
+        Maximum grading factor between neighboring breakpoints.
+    verbose : bool, default=True
+        Whether to print the recommendation when savings exceed ``min_savings_fraction``.
+
+    Returns
+    -------
+    dict or None
+        Dictionary with keys ``grid_setup``, ``n_current``, ``n_recommended``, and
+        ``savings_fraction`` if savings exceed ``min_savings_fraction``, else ``None``.
+    """
+    if not front_results:
+        return None
+
+    # Extract coordinates and cell widths
+    if hasattr(mesh_or_z, "dx") and hasattr(mesh_or_z, "cellCenters"):
+        dz = np.asarray(getattr(mesh_or_z.dx, "value", mesh_or_z.dx), dtype=float)
+        cc = getattr(mesh_or_z.cellCenters, "value", mesh_or_z.cellCenters)
+        if isinstance(cc, np.ndarray) and cc.ndim > 1:
+            z = np.asarray(cc[0], dtype=float)
+        elif hasattr(cc, "__getitem__"):
+            first = cc[0]
+            z = np.asarray(getattr(first, "value", first), dtype=float)
+        else:
+            z = np.asarray(getattr(cc, "value", cc), dtype=float)
+        if dz.ndim == 0 or len(dz) != len(z):
+            dz = np.full_like(z, float(dz) if dz.ndim == 0 else float(dz[0]))
+    elif isinstance(mesh_or_z, tuple) and len(mesh_or_z) == 2:
+        z = np.asarray(mesh_or_z[0], dtype=float)
+        dz = np.asarray(mesh_or_z[1], dtype=float)
+    else:
+        z = np.asarray(mesh_or_z, dtype=float)
+        if len(z) <= 1:
+            return None
+        dz = np.empty_like(z)
+        dz[0] = 2.0 * z[0] if z[0] > 0 else (z[1] - z[0])
+        dz[1:-1] = 0.5 * (z[2:] - z[:-2])
+        dz[-1] = z[-1] - z[-2]
+
+    n_current = len(z)
+    if n_current < 4:
+        return None
+
+    z_min = max(0.0, float(z[0] - 0.5 * dz[0]))
+    z_max = float(z[-1] + 0.5 * dz[-1])
+    domain_len = z_max - z_min
+    if domain_len <= 0:
+        return None
+
+    # Allow coarsening away from fronts up to the current max spacing or 5% of domain
+    dz_coarse = min(domain_len * 0.25, max(float(np.max(dz)), 0.05 * domain_len))
+    dz_target = np.full(n_current, dz_coarse, dtype=float)
+
+    breakpoints = {z_min, z_max}
+    for r in front_results:
+        zf0, zf1 = r["front_bounds"]
+        dz_peak = float(r["dz_peak"])
+        width = max(zf1 - zf0, dz_peak)
+        pad = max(front_padding_factor * width, dz_peak)
+        w0 = max(z_min, zf0 - pad)
+        w1 = min(z_max, zf1 + pad)
+        if w1 <= w0:
+            continue
+
+        if r.get("is_warning"):
+            dz_front = float(r["recommended_dz"])
+        else:
+            dz_from_cells = width / max(target_cells_per_front, 1)
+            delta_phys = r.get("delta_phys")
+            if delta_phys is not None and delta_phys > 0:
+                dz_front = min(dz_from_cells, 0.5 * float(delta_phys))
+            else:
+                dz_front = dz_from_cells
+            dz_front = max(dz_front, dz_peak)
+
+        dz_front = float(np.clip(dz_front, 1e-6, dz_coarse))
+        mask = (z >= w0) & (z <= w1)
+        if np.any(mask):
+            dz_target[mask] = np.minimum(dz_target[mask], dz_front)
+        breakpoints.add(w0)
+        breakpoints.add(w1)
+
+    # Smooth grading forward and backward across current cell array
+    for i in range(1, n_current):
+        dz_target[i] = min(dz_target[i], dz_target[i - 1] * growth_ratio)
+    for i in range(n_current - 2, -1, -1):
+        dz_target[i] = min(dz_target[i], dz_target[i + 1] * growth_ratio)
+
+    # Build contiguous [start, stop, start_dz, stop_dz] sections from sorted breakpoints
+    pts = sorted(breakpoints)
+    sections = []
+    for i in range(len(pts) - 1):
+        s0, s1 = pts[i], pts[i + 1]
+        if s1 - s0 <= 1e-12:
+            continue
+        dz0 = float(np.interp(s0, z, dz_target))
+        dz1 = float(np.interp(s1, z, dz_target))
+        dz0 = max(dz0, 1e-6)
+        dz1 = max(dz1, 1e-6)
+        sections.append([round(s0, 6), round(s1, 6), round(dz0, 6), round(dz1, 6)])
+
+    if not sections:
+        return None
+
+    # Ensure exact contiguity after rounding
+    sections[0][0] = z_min
+    sections[-1][1] = z_max
+    for i in range(1, len(sections)):
+        sections[i][0] = sections[i - 1][1]
+
+    # Drop any degenerate zero-length sections created by rounding
+    sections = [s for s in sections if s[1] > s[0]]
+    if not sections:
+        return None
+    for i in range(1, len(sections)):
+        sections[i][0] = sections[i - 1][1]
+
+    # Estimate resulting cell count via make_grid_from_sections when possible
+    try:
+        _, z_new = make_grid_from_sections(sections, verbose=False)
+        n_recommended = int(len(z_new))
+    except Exception:
+        n_recommended = int(
+            round(sum(2.0 * (s[1] - s[0]) / (s[2] + s[3]) for s in sections))
+        )
+
+    savings_fraction = (n_current - n_recommended) / n_current
+    if not force and savings_fraction <= min_savings_fraction:
+        return None
+
+    if verbose:
+        lines = [
+            f"\n[TIP: Grid Coarsening Opportunity]",
+            f"  Current grid: {n_current} cells -> Recommended: {n_recommended} cells "
+            f"({savings_fraction * 100:.1f}% fewer cells)",
+            f"  Suggested grid_setup = [",
+        ]
+        for s in sections:
+            lines.append(f"      [{s[0]:.6g}, {s[1]:.6g}, {s[2]:.6g}, {s[3]:.6g}],")
+        lines.append("  ]")
+        print("\n".join(lines))
+
+    return {
+        "grid_setup": sections,
+        "n_current": n_current,
+        "n_recommended": n_recommended,
+        "savings_fraction": savings_fraction,
+    }
 
 
 def save_data_async(
