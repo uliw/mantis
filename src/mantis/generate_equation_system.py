@@ -171,6 +171,7 @@ class ReactionSystemValidator:
 
         self.valid_species: set[str] = set()
         self.valid_constants: set[str] = set()
+        self.constant_values: dict[str, float] = {}
         self.valid_limiters: set[str] = set()
         self.is_carbonate: bool = False
         self.schema_fingerprint: str = compute_schema_fingerprint(False, None)
@@ -241,8 +242,25 @@ class ReactionSystemValidator:
 
         # Attempt extraction from kinetic_constants dict or get_reaction_constants
         self.valid_constants = set()
+        self.constant_values = {}
+
+        def _record_const_values(const_dict: dict[str, Any]) -> None:
+            for c_key, c_val in const_dict.items():
+                if isinstance(c_val, bool):
+                    continue
+                if isinstance(c_val, (int, float)):
+                    self.constant_values[str(c_key)] = float(c_val)
+                elif (
+                    isinstance(c_val, (list, tuple))
+                    and len(c_val) >= 1
+                    and not isinstance(c_val[0], bool)
+                    and isinstance(c_val[0], (int, float))
+                ):
+                    self.constant_values[str(c_key)] = float(c_val[0])
+
         if hasattr(mod_constants, "kinetic_constants") and isinstance(mod_constants.kinetic_constants, dict):
             self.valid_constants.update(mod_constants.kinetic_constants.keys())
+            _record_const_values(mod_constants.kinetic_constants)
         elif hasattr(mod_constants, "get_reaction_constants"):
             try:
                 res = mod_constants.get_reaction_constants(7.5, 0.8)
@@ -250,10 +268,13 @@ class ReactionSystemValidator:
                     _velde, k_vals = res
                     if isinstance(k_vals, dict):
                         self.valid_constants.update(k_vals.keys())
+                        _record_const_values(k_vals)
                     if isinstance(_velde, dict):
                         self.valid_constants.update(_velde.keys())
+                        _record_const_values(_velde)
                 elif isinstance(res, dict):
                     self.valid_constants.update(res.keys())
+                    _record_const_values(res)
             except Exception:
                 pass
 
@@ -586,20 +607,23 @@ class ReactionSystemValidator:
                 errors.append(f"[{rxn_name}] Failed to parse reaction equation '{rxn_str}': {e}")
 
         # 2. Validate kinetic constant(s)
-        if k_val is not None:
-            if isinstance(k_val, str):
-                if k_val not in self.valid_constants:
+        if k_val is None or (isinstance(k_val, str) and not k_val.strip()) or (isinstance(k_val, dict) and not k_val):
+            errors.append(
+                f"[{rxn_name}] Missing or empty 'k_value_name' in reaction definition."
+            )
+        elif isinstance(k_val, str):
+            if k_val not in self.valid_constants:
+                errors.append(
+                    f"[{rxn_name}] Rate constant '{k_val}' not found in reaction_constants.py."
+                )
+        elif isinstance(k_val, dict):
+            for branch, k_sub in k_val.items():
+                if k_sub not in self.valid_constants:
                     errors.append(
-                        f"[{rxn_name}] Rate constant '{k_val}' not found in reaction_constants.py."
+                        f"[{rxn_name}] Rate constant '{k_sub}' (branch '{branch}') not found in reaction_constants.py."
                     )
-            elif isinstance(k_val, dict):
-                for branch, k_sub in k_val.items():
-                    if k_sub not in self.valid_constants:
-                        errors.append(
-                            f"[{rxn_name}] Rate constant '{k_sub}' (branch '{branch}') not found in reaction_constants.py."
-                        )
-            else:
-                errors.append(f"[{rxn_name}] Invalid k_value_name type: {type(k_val)}.")
+        else:
+            errors.append(f"[{rxn_name}] Invalid k_value_name type: {type(k_val)}.")
 
         # 3. Validate limiters & inhibitors
         def _resolve_target(sp_tok: str) -> bool:
@@ -656,7 +680,27 @@ class ReactionSystemValidator:
 
         iso_frac = rxn_dict.get("isotope_fractionation")
         if isinstance(iso_frac, dict):
+            known_iso_tokens: set[str] = set(self.valid_species) | set(self.species_defs.keys()) | known_local_species
+            if isinstance(iso_map, dict):
+                known_iso_tokens.update(str(k) for k in iso_map)
+                known_iso_tokens.update(str(v) for v in iso_map.values())
             for _frac_key, frac_val in iso_frac.items():
+                if isinstance(_frac_key, str) and " to " in _frac_key:
+                    src_tok, dst_tok = (part.strip() for part in _frac_key.split(" to ", 1))
+                    for tok in (src_tok, dst_tok):
+                        if tok and tok not in known_iso_tokens and not _resolve_target(tok):
+                            errors.append(
+                                f"[{rxn_name}] Fatal Error: Unknown species '{tok}' in isotope_fractionation key '{_frac_key}'."
+                            )
+                alpha_ref_check: Any = (
+                    frac_val[0]
+                    if isinstance(frac_val, (list, tuple)) and len(frac_val) >= 1
+                    else frac_val
+                )
+                if isinstance(alpha_ref_check, str) and alpha_ref_check not in self.valid_constants:
+                    errors.append(
+                        f"[{rxn_name}] Isotope fractionation factor '{alpha_ref_check}' not found in reaction_constants.py."
+                    )
                 if isinstance(frac_val, (list, tuple)) and len(frac_val) >= 2 and isinstance(frac_val[1], str):
                     lim_name = frac_val[1]
                     if not any(
@@ -666,6 +710,80 @@ class ReactionSystemValidator:
                         errors.append(
                             f"[{rxn_name}] Fatal Error: Isotope fractionation limiter '{lim_name}' is not defined in the limiters specification or reactions file."
                         )
+
+            # Validate disproportionation branch isotope mass balance when all branches are specified
+            try:
+                tr_iso = self.get_translated_reaction(rxn_dict)
+                kinetic_iso_r = tr_iso.kinetic_reactants or tr_iso.canonical_reactants
+                iso_maps_val = self.derive_isotope_species_maps(rxn_dict)
+                for iso_sp_map in iso_maps_val:
+                    seen_r: set[str] = set()
+                    r_cands: list[tuple[str, str]] = []
+                    for _coeff, sp in kinetic_iso_r:
+                        parent_sp = self.get_parent_species(sp)
+                        if parent_sp in iso_sp_map and parent_sp not in seen_r:
+                            seen_r.add(parent_sp)
+                            r_cands.append((parent_sp, iso_sp_map[parent_sp]))
+                    if len(r_cands) != 1:
+                        continue
+                    pool_parent, pool_iso = r_cands[0]
+                    iso_elem = self.get_species_element(pool_iso) or ""
+                    prod_atoms: dict[str, float] = {}
+                    for p_sp, t_coeff in tr_iso.transport_products.items():
+                        if p_sp in iso_sp_map:
+                            n_e = get_element_stoichiometry(self.species_defs.get(p_sp), iso_elem or None)
+                            prod_atoms[iso_sp_map[p_sp]] = float(t_coeff) * n_e
+                    tot_atoms = sum(prod_atoms.values())
+                    if len(prod_atoms) < 2 or tot_atoms <= 1e-30:
+                        continue
+                    prod_shares = {iso_p: atoms / tot_atoms for iso_p, atoms in prod_atoms.items()}
+                    iso_to_base = {i_sp: b_sp for b_sp, i_sp in iso_sp_map.items()}
+                    matched_alphas: dict[str, float] = {}
+                    all_numeric = True
+                    matched_count = 0
+                    for f_key, f_val in iso_frac.items():
+                        if not isinstance(f_key, str) or " to " not in f_key:
+                            continue
+                        f_src, f_dst = (part.strip() for part in f_key.split(" to ", 1))
+                        if not (f_src in (pool_parent, pool_iso) or self.get_parent_species(f_src) == pool_parent):
+                            continue
+                        target_prod_iso: str | None = None
+                        for prod_iso in prod_shares:
+                            base_p = iso_to_base.get(prod_iso, "")
+                            if f_dst in (prod_iso, base_p) or (base_p and self.get_parent_species(f_dst) == base_p):
+                                target_prod_iso = prod_iso
+                                break
+                        if target_prod_iso is None:
+                            continue
+                        matched_count += 1
+                        alpha_ref: Any = f_val[0] if isinstance(f_val, (list, tuple)) and len(f_val) >= 1 else f_val
+                        if isinstance(alpha_ref, (int, float)) and not isinstance(alpha_ref, bool):
+                            matched_alphas[target_prod_iso] = float(alpha_ref)
+                        elif isinstance(alpha_ref, str) and alpha_ref in self.constant_values:
+                            matched_alphas[target_prod_iso] = self.constant_values[alpha_ref]
+                        else:
+                            all_numeric = False
+                    if matched_count == len(prod_shares) and all_numeric and len(matched_alphas) == len(prod_shares):
+                        bad_sign = [p for p, a in matched_alphas.items() if a <= 0.0]
+                        if bad_sign:
+                            errors.append(
+                                f"[{rxn_name}] Fatal Error: Non-positive disproportionation fractionation factor(s) for branch(es): {bad_sign}."
+                            )
+                        else:
+                            weighted_inv = sum(prod_shares[p] / matched_alphas[p] for p in prod_shares)
+                            err = abs(weighted_inv - 1.0)
+                            if err > 5e-4:
+                                summary = ", ".join(
+                                    f"{p}: share={prod_shares[p]:.4g}, alpha={matched_alphas[p]:.6f}"
+                                    for p in prod_shares
+                                )
+                                errors.append(
+                                    f"[{rxn_name}] Fatal Error: Disproportionation isotope mass imbalance: "
+                                    f"sum(w_j / alpha_j) deviates from 1.0 by {err * 1000.0:.3f} mUr "
+                                    f"(tolerance 0.500 mUr). Branches: {summary}."
+                                )
+            except Exception:
+                pass
 
         # 4. Validate isotope mapping
         if iso_map:
@@ -748,9 +866,22 @@ class ReactionSystemValidator:
         by_name, by_index = _find_reaction_line_numbers(self.reactions_path)
         rxn_file = self.reactions_path.name if self.reactions_path is not None else None
         all_errors = list(getattr(self.chem_table, "validation_errors", []))
+        seen_names: dict[str, int] = {}
         for idx, rxn_dict in enumerate(reactions):
             rxn_name = rxn_dict.get("reaction_name", "<unnamed_reaction>")
             line_no = by_name.get(rxn_name, by_index.get(idx))
+            if rxn_name in seen_names:
+                loc_parts = [f"[{rxn_name}] reaction"]
+                if line_no is not None:
+                    loc_parts.append(f"line {line_no}")
+                if rxn_file is not None:
+                    loc_parts.append(f"in {rxn_file}")
+                header = " ".join(loc_parts)
+                all_errors.append(
+                    f"{header}:\nDuplicate reaction_name '{rxn_name}' (first defined at index {seen_names[rxn_name]})."
+                )
+            else:
+                seen_names[rxn_name] = idx
             errs = self.validate_reaction(rxn_dict)
             for err in errs:
                 prefix = f"[{rxn_name}] "
@@ -1382,6 +1513,54 @@ class EquationSystemGenerator:
         src_sp = self.validator.get_parent_species(src_sp)
         return alpha_name, lim_name, src_sp
 
+    def _match_branch_fractionations(
+        self,
+        iso_frac: dict[str, Any] | None,
+        iso_sp_map: dict[str, str],
+        pool_parent: str,
+        pool_iso: str,
+        prod_shares: dict[str, float],
+    ) -> dict[str, tuple[str, str | None]]:
+        """Match product-branch ``isotope_fractionation`` entries for a disproportionation reaction.
+
+        Parses ``"<src> to <dst>"`` keys and returns ``{prod_iso: (alpha_name, lim_name)}``
+        for each product branch matching ``prod_shares``.
+        """
+        if not iso_frac or len(prod_shares) < 2:
+            return {}
+
+        iso_to_base = {i_sp: b_sp for b_sp, i_sp in iso_sp_map.items()}
+        matched: dict[str, tuple[str, str | None]] = {}
+        for f_key, f_val in iso_frac.items():
+            if " to " not in f_key:
+                continue
+            f_src, f_dst = (part.strip() for part in f_key.split(" to ", 1))
+            if not (f_src in (pool_parent, pool_iso) or self.validator.get_parent_species(f_src) == pool_parent):
+                continue
+
+            target_prod_iso: str | None = None
+            for prod_iso in prod_shares:
+                base_p = iso_to_base.get(prod_iso, "")
+                if f_dst in (prod_iso, base_p) or (base_p and self.validator.get_parent_species(f_dst) == base_p):
+                    target_prod_iso = prod_iso
+                    break
+            if target_prod_iso is None:
+                continue
+
+            alpha_name: str | None = None
+            lim_name: str | None = None
+            if isinstance(f_val, (list, tuple)):
+                if len(f_val) >= 1 and f_val[0] is not None:
+                    alpha_name = str(f_val[0])
+                    lim_name = str(f_val[1]) if len(f_val) >= 2 and f_val[1] else None
+            elif f_val is not None:
+                alpha_name = str(f_val)
+
+            if alpha_name is not None:
+                matched[target_prod_iso] = (alpha_name, lim_name)
+
+        return matched
+
     def _generate_kinetic_reaction_fn(self, r: dict[str, Any], cat: ReactionCategory) -> list[str]:
         r_name = r.get("reaction_name", "rxn")
         fn_name = f"rxn_{r_name}"
@@ -1571,6 +1750,63 @@ class EquationSystemGenerator:
                     else:
                         iso_coeff_expr = f'rate_master / np.maximum(getattr(c, "{iso_master_parent}"), 1e-30)'
 
+                    branch_fracs = (
+                        self._match_branch_fractionations(
+                            iso_frac,
+                            iso_sp_map,
+                            iso_master_parent,
+                            iso_master,
+                            prod_shares,
+                        )
+                        if (not multi_pool and len(prod_shares) >= 2)
+                        else {}
+                    )
+
+                    pool_suffix = f"_{iso_master_parent}" if multi_pool else ""
+                    iso_rxn_name = f"{r_name}_iso{iso_suffix}{pool_suffix}"
+
+                    if branch_fracs:
+                        src_stoich = get_element_stoichiometry(
+                            species_defs.get(iso_master_parent), iso_elem or None
+                        )
+                        stoich_arg = f", stoich={src_stoich}" if abs(src_stoich - 1.0) > 1e-9 else ""
+                        lines.append(f'        _coeff_base_iso_{tag} = {iso_coeff_expr}')
+                        alpha_map_entries: list[str] = []
+                        for b_idx, (b_prod_iso, (b_alpha_name, b_lim_name)) in enumerate(branch_fracs.items()):
+                            b_alpha_expr = (
+                                f'1.0 + (getattr(mp, "{b_alpha_name}", 1.0) - 1.0) * lim.get("{b_lim_name}_explicit", lim.get("{b_lim_name}", 1.0))'
+                                if b_lim_name is not None
+                                else f'getattr(mp, "{b_alpha_name}", 1.0)'
+                            )
+                            lines.append(f'        _alpha_{tag}_{b_idx} = {b_alpha_expr}')
+                            alpha_map_entries.append(f'"{b_prod_iso}": _alpha_{tag}_{b_idx}')
+                        alpha_map_str = "{" + ", ".join(alpha_map_entries) + "}"
+                        lines.extend([
+                            f'        _branch_coeffs_{tag} = calculate_disproportionation_branch_coeffs(',
+                            f'            _coeff_base_iso_{tag},',
+                            f'            getattr(c, "{iso_master_parent}"),',
+                            f'            getattr(c, "{iso_master}"),',
+                            f'            {prod_shares},',
+                            f'            {alpha_map_str},',
+                            f'            eps=1e-30{stoich_arg},',
+                            f'            reaction_name="{r_name}",',
+                            '        )',
+                        ])
+                        for prod_iso in prod_shares:
+                            lines.extend([
+                                '        add_coupled_reaction(',
+                                '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
+                                f'            master_species={{"{iso_master}": {iso_master_coeff}}},',
+                                '            reactants={},',
+                                f'            products={{"{prod_iso}": {iso_master_coeff}}},',
+                                f'            coeff_master=_branch_coeffs_{tag}["{prod_iso}"],',
+                                f'            rate_master=_branch_coeffs_{tag}["{prod_iso}"] * getattr(c, "{iso_master}"),',
+                                f'            has_solid=has_solid, reaction_name="{iso_rxn_name}_{prod_iso}",',
+                                f'            ref_species="{ref_sp}", stoich_ref={ref_coeff},',
+                                '        )',
+                            ])
+                        continue
+
                     alpha_name, lim_name, src_sp = self._match_pool_fractionation(
                         iso_frac,
                         iso_sp_map,
@@ -1606,8 +1842,6 @@ class EquationSystemGenerator:
                         prod_iso: iso_master_coeff * share
                         for prod_iso, share in prod_shares.items()
                     }
-                    pool_suffix = f"_{iso_master_parent}" if multi_pool else ""
-                    iso_rxn_name = f"{r_name}_iso{iso_suffix}{pool_suffix}"
                     lines.extend([
                         '        add_coupled_reaction(',
                         '            CROSS=CROSS, LHS=LHS, RATES=RATES, mp=mp,',
@@ -2977,6 +3211,7 @@ class EquationSystemGenerator:
             '    add_implicit_coupling_new,',
             '    calculate_fractionated_rate_coeff,',
             '    calculate_fractionated_coeff_32,',
+            '    calculate_disproportionation_branch_coeffs,',
             '    partition_equilibrium_isotope,',
             '    partition_equilibrium_isotope_32,',
             '    apply_reservoir_isotope_exchange,',
