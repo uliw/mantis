@@ -177,6 +177,58 @@ When a single reaction combines multiple isotope-bearing reactant pools of the s
 In this reaction, $\ce{FeS}$ and $\ce{HS^-}$ each contribute 1 mole of sulfur atoms with their own $\delta^{34}\text{S}$ values (in $\text{mUr}$) to form 1 mole of $\ce{FeS2}$ (2 moles of S), preserving exact $\ce{^{32}S}$ mass balance and producing the exact 50/50 isotopic mix in newly formed pyrite.
 
 
+### Disproportionation Reactions
+
+In a disproportionation reaction, a single reactant pool splits into two or more product species containing the same element—for example, microbial elemental sulfur disproportionation:
+
+<div class="org-center">
+<p>
+\(\ce{4 S^0 + 4 H2O -> 3 H2S + SO4^{2-} + 2 H^+}\)
+</p>
+</div>
+
+Because the single reactant ($\ce{S^0}$) is consumed without a net isotope effect, you only need to specify the kinetic fractionation factor for **one** of the product branches (either $\ce{H2S}$ or $\ce{SO4^{2-}}$). MANTIS uses the standard fractionation convention $\alpha_j = k_{\text{light}, j} / k_{\text{heavy}, j} = R_{\text{reactant}} / R_{\text{product}, j}$: values of $\alpha_j > 1$ deplete product branch $j$ in the heavy isotope (e.g., $\alpha_{\text{H}_2\text{S}} = 1 / 0.993 \approx 1.00705$ for $\Delta^{34}\text{S} \approx -7.0\text{ mUr}$), whereas values of $\alpha_j < 1$ enrich it (e.g., $\alpha_{\text{SO}_4} = 1 / 1.021 \approx 0.97943$ for $\Delta^{34}\text{S} \approx +21.0\text{ mUr}$).
+
+    # In kinetic_constants.py:
+    kinetic_constants = {
+        # ...
+        "S0_dispro": "50 /year",
+        "dispro_hs_alpha": 1.0070493,   # ~ -7.0 mUr for H2S_tot (1 / 0.993)
+        # Alternatively, specify the sulfate branch instead:
+        # "dispro_so4_alpha": 0.9794319, # ~ +21.0 mUr for SO4 (1 / 1.021)
+    }
+    
+    # In reactions.py (specify either H2S_tot OR SO4; the other follows automatically):
+    {
+        "reaction_name": "elemental_sulfur_disproportionation",
+        "reaction": "4 S0 + 4 H2O -> 3 H2S_tot + SO4 + 2 H+",
+        "k_value_name": "S0_dispro",
+        "isotope_fractionation": {
+            "S0_S32 to H2S_tot_S32": ["dispro_hs_alpha"]
+        },
+        # Or equivalently:
+        # "isotope_fractionation": {
+        #     "S0_S32 to SO4_S32": ["dispro_so4_alpha"]
+        # },
+    },
+
+MANTIS handles the stoichiometric split and isotopic balance in three steps:
+
+1.  **Stoichiometric split ratio:** Product branch shares $w_j$ are derived directly from the balanced reaction stoichiometry $\nu_j$ and each product&rsquo;s per-element atom count $n_{E,j}$:
+    $$w_j = \frac{\nu_j n_{E,j}}{\sum_k \nu_k n_{E,k}}, \qquad \sum_j w_j = 1$$
+    For $\ce{4 S^0 + 4 H2O -> 3 H2S + SO4^{2-} + 2 H^+}$, this gives $w_{\text{H}_2\text{S}} = 3/4 = 0.75$ and $w_{\text{SO}_4} = 1/4 = 0.25$ (a 3:1 $\ce{H2S}:\ce{SO4^{2-}}$ split).
+
+2.  **Isotope flux of the unspecified branch:** For the specified branch $i$, MANTIS computes its light-isotope rate coefficient from its stoichiometric share of the base rate coefficient $k_{\text{base}}$:
+    $$k_{L,i} = k_{\text{base}} \cdot w_i \cdot \frac{\alpha_i}{1 + (\alpha_i - 1) f_L}$$
+    where $f_L = C_L / (n_{E,\text{src}} C_{\text{tot}})$ is the light-isotope fraction of the reactant pool. The unspecified branch $j$ is then computed by exact light-isotope flux conservation:
+    $$k_{L,j} = k_{\text{base}} - k_{L,i}$$
+    This guarantees that total $\ce{S}$, $\ce{^{32}S}$, and $\ce{^{34}S}$ are conserved to machine precision, the reactant pool ($\ce{S^0}$) is consumed without fractionation, and the product enrichment factors satisfy the mass balance $\sum_j w_j / \alpha_j = 1$ (equivalently $\sum_j w_j \Delta_j = 0\text{ mUr}$ in the trace-isotope limit).
+
+3.  **Validating both branches if explicitly provided:** You may optionally specify $\alpha$ values for **both** product branches in `isotope_fractionation`. In that case, MANTIS checks that
+    $$\left|\sum_j \frac{w_j}{\alpha_j} - 1\right| \le 5 \times 10^{-4} \quad (0.5\text{ mUr})$$
+    both during reaction validation and at runtime. If the two values violate isotope mass balance, MANTIS exits with an error reporting the branch shares, $\alpha$ values, and residual in $\text{mUr}$.
+
+
 ## Sorption & Speciation
 
 Many reactive chemical species in marine sediments undergo rapid, reversible adsorption and desorption onto solid surfaces (such as particulate organic carbon, iron and manganese oxihydroxides, or clay minerals). Common examples include ferrous iron ($\text{Fe}^{2+}$), manganese ($\text{Mn}^{2+}$), and ammonium ($\text{NH}_4^+$).
