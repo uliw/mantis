@@ -2770,26 +2770,4 @@ def run_non_steady_state_solver_monolithic(
             title_str,
         )
 
-    # Save final results
-    experiment = getattr(mp, "experiment", "model_output")
-    state_out = f"{experiment}_state.npz"
-    try:
-        save_state(c, state_out, mp=mp)
-        print(f"State saved to {state_out}")
-    except Exception as e:
-        print(f"Could not save state: {e}")
-
-    # Save final PDF if plot_queue is None and layout_file is specified
-    if hasattr(mp, "layout_file") and mp.layout_file and plot_queue is None:
-        save_final_pdf(
-            mp,
-            c,
-            k,
-            species_list_full,
-            z,
-            D_mol,
-            diagenetic_reactions,
-            equilibrium_reactions,
-        )
-
     return step, 0.0
