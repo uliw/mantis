@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.3] - 2026-12-21
+
+### Added
+
+- **Disproportionation Isotope Branching (`diff_lib.py`, `generate_equation_system.py`, `tests/test_disproportionation.py`)**:
+  - Added `calculate_disproportionation_branch_coeffs` to compute branch coefficients for disproportionation reactions with isotope fractionation, along with regression tests verifying isotope balance.
+- **Reactant Coexistence & Grid Diagnostics (`diff_lib.py`, `model.py`, `__init__.py`)**:
+  - Exported `check_reactant_coexistence` from `mantis` and added `recommend_grid_setup` to identify over-resolved reaction fronts and recommend coarsened grid configurations.
+  - Added the `grid_diagnostics` model option (and `force_grid_report` parameter on `check_reactant_coexistence`) to always print the post-simulation grid coarsening report even when cell savings are ≤ 35%.
+- **Public API & Reproducibility (`__init__.py`, `uv.lock`)**:
+  - Exported `get_total_delta` from the top-level `mantis` package.
+  - Added `uv.lock` for reproducible dependency resolution.
+- **Documentation & Test Coverage (`docs/`, `tests/`)**:
+  - Added a disproportionation reactions section with example and explanation to `docs/Tutorial_2.org` and `docs/Tutorial_2.md`, and updated `docs/Tutorial_4.md` and `docs/getting_help.md`.
+  - Added tests for boundary condition unit strings and error handling (`tests/test_strict_schema_validation.py`), `ReactionSystemValidator` error cases (`tests/test_generate_equation_system.py`), and `get_total_delta` error handling (`tests/test_get_total_delta.py`).
+
+### Fixed
+
+- **Boundary Condition Unit Handling (`species_parser.py`, `model.py`)**:
+  - Added explicit target-unit mappings by boundary condition type in `species_parser.py`, simplified conversion logic, removed redundant time-unit checks, and improved error messages with expected target units.
+  - Standardized boundary condition value conversions in `DiageneticModel` (`mol/m^3` for concentration BCs and `mol/(m^2 * yr)` for Neumann BCs) across top/bottom BCs and overrides.
+- **Constant & Isotope Fractionation Validation (`generate_equation_system.py`, `examples/velde_2016/`)**:
+  - Improved `k_value_name` validation with constant value tracking and clearer error messages, added duplicate `reaction_name` detection, and enhanced isotope fractionation validation including disproportionation mass-balance checks and refactored branch-matching logic.
+  - Corrected the isotope fractionation reaction mapping in `src/mantis/examples/velde_2016/with_isotopes_CaCO_dissolution/reactions.py` from `HS_S32 -> S0_S32` to `HS_S32 -> SO4_S32`.
+- **Total Isotope Ratio Calculation (`diff_lib.py`)**:
+  - Refactored `get_total_delta` to catch duplicate species, improve isotope matching and missing-companion handling, and raise detailed error messages for invalid or mismatched species.
+- **Monolithic Solver Cleanup (`monolithic_solver.py`)**:
+  - Removed redundant final state saving and PDF generation logic from the monolithic solver.
+
 ## [0.12.2] - 2026-12-19
 
 ### Added
