@@ -1758,16 +1758,23 @@ class DiageneticModel:
                 parent_raw = sp_m.get("alias_of") or sp_m.get("equilibrium_of") or sp_n
                 parent_name = str(parent_raw).split(".", 1)[0]
                 p_conc: float | None = None
+                def _to_conc(v: Any) -> float:
+                    if isinstance(v, str):
+                        return float(self.Q_(v).to("mol/m^3").magnitude)
+                    if hasattr(v, "magnitude"):
+                        return float(v.to("mol/m^3").magnitude)
+                    return float(v)
+
                 if side == "top" and parent_name in bc_ov:
                     ov = bc_ov[parent_name]
                     if isinstance(ov, dict) and ov.get("top") is not None:
-                        p_conc = float(ov["top"])
+                        p_conc = _to_conc(ov["top"])
                     elif not isinstance(ov, dict) and ov is not None:
-                        p_conc = float(ov)
+                        p_conc = _to_conc(ov)
                 elif side == "bot" and parent_name in bc_ov:
                     ov = bc_ov[parent_name]
                     if isinstance(ov, dict) and ov.get("bot_type") == "Dirichlet" and ov.get("bot") is not None:
-                        p_conc = float(ov["bot"])
+                        p_conc = _to_conc(ov["bot"])
                 if p_conc is None and src_map and parent_name in src_map:
                     b_e = src_map[parent_name]
                     if side == "top" and b_e.get("type", "Dirichlet") in ("Dirichlet", "dissolved") and b_e.get("top") is not None:
@@ -2554,13 +2561,33 @@ class DiageneticModel:
                     b_entry["dbl"] = dbl_val
 
         # Apply any explicit user overrides to boundary conditions
+        def _parse_bc_override_val(v: Any, target_unit: str = "mol/m^3") -> float:
+            if isinstance(v, str):
+                return float(self.Q_(v).to(target_unit).magnitude)
+            if hasattr(v, "magnitude"):
+                return float(v.to(target_unit).magnitude)
+            return float(v)
+
         bc_overrides = self.mp.get("bc_overrides", {})
         for sp_k, ov in bc_overrides.items():
             if sp_k in bc_map:
                 if isinstance(ov, dict):
-                    bc_map[sp_k].update(ov)
+                    ov_parsed = dict(ov)
+                    top_type = ov_parsed.get("type", bc_map[sp_k].get("type", "Dirichlet"))
+                    bot_type = ov_parsed.get("bot_type", bc_map[sp_k].get("bot_type", "Neumann"))
+                    if ov_parsed.get("top") is not None:
+                        u = "mol/(m^2 * yr)" if top_type == "Neumann" else "mol/m^3"
+                        ov_parsed["top"] = _parse_bc_override_val(ov_parsed["top"], u)
+                    if ov_parsed.get("bot") is not None:
+                        u = "mol/(m^2 * yr)" if bot_type == "Neumann" else "mol/m^3"
+                        ov_parsed["bot"] = _parse_bc_override_val(ov_parsed["bot"], u)
+                    if ov_parsed.get("dbl") is not None:
+                        ov_parsed["dbl"] = _parse_bc_override_val(ov_parsed["dbl"], "m")
+                    bc_map[sp_k].update(ov_parsed)
                 else:
-                    bc_map[sp_k]["top"] = float(ov)
+                    top_type = bc_map[sp_k].get("type", "Dirichlet")
+                    u = "mol/(m^2 * yr)" if top_type == "Neumann" else "mol/m^3"
+                    bc_map[sp_k]["top"] = _parse_bc_override_val(ov, u)
 
         # Carbonate system boundary condition consistency (including DIC isotope companions & bc_bot)
         if is_carbonate and hasattr(self.mp, "carb_spec_top"):
