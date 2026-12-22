@@ -1,21 +1,19 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Declarative parser and code generator for MANTIS reaction transport models.
 
@@ -28,6 +26,8 @@ Examples
 
     python -m mantis.generate_equation_system -i chemical_equations_new.py -o equations.py
 """
+
+from __future__ import annotations
 
 import argparse
 import ast
@@ -106,7 +106,7 @@ def _find_reaction_line_numbers(reactions_path: Path | None) -> tuple[dict[str, 
                         continue
                     line_no = elt.lineno
                     rxn_name = None
-                    for k_node, v_node in zip(elt.keys, elt.values):
+                    for k_node, v_node in zip(elt.keys, elt.values, strict=False):
                         if isinstance(k_node, ast.Constant) and k_node.value == "reaction_name":
                             if isinstance(v_node, ast.Constant) and isinstance(v_node.value, str):
                                 rxn_name = v_node.value
@@ -119,7 +119,7 @@ def _find_reaction_line_numbers(reactions_path: Path | None) -> tuple[dict[str, 
 
 
 def make_null_reactions():
-    """Constructs a null reaction module for purely diffusive / reaction-free models."""
+    """Construct a null reaction module for purely diffusive / reaction-free models."""
     import types
 
     from .diff_lib import data_container
@@ -162,6 +162,7 @@ class ReactionSystemValidator:
         carbonate_override: dict[str, Any] | None = None,
         is_carbonate_override: bool | None = None,
     ):
+        """Initialize the validator and parse species, constants, limiters, and reactions."""
         self.species_path = Path(species_path)
         self.constants_path = Path(constants_path)
         self.limiters_path = Path(limiters_path) if limiters_path is not None else None
@@ -180,7 +181,7 @@ class ReactionSystemValidator:
         self._load_definitions()
 
     def _load_definitions(self) -> None:
-        """Loads and extracts defined species, constants, and limiters."""
+        """Load and extract defined species, constants, and limiters."""
         # 1. Species
         if not self.species_path.exists():
             raise FilePathError(f"Species file not found: {self.species_path}", file_path=self.species_path)
@@ -225,9 +226,10 @@ class ReactionSystemValidator:
             self.valid_species = set(self.species_defs.keys())
             # Also register dynamic/alias species if defined with equilibrium_of or alias_of
             for sp_k, sp_meta in self.species_defs.items():
-                if isinstance(sp_meta, dict):
-                    if "equilibrium_of" in sp_meta or "alias_of" in sp_meta or "fraction" in sp_meta:
-                        self.valid_species.add(sp_k)
+                if isinstance(sp_meta, dict) and (
+                    "equilibrium_of" in sp_meta or "alias_of" in sp_meta or "fraction" in sp_meta
+                ):
+                    self.valid_species.add(sp_k)
         else:
             raise InputFileError(f"No 'species' dictionary found in {self.species_path}", file_path=self.species_path)
 
@@ -316,16 +318,19 @@ class ReactionSystemValidator:
 
                 for target in targets:
                     if isinstance(target, ast.Subscript):
-                        if isinstance(target.value, ast.Name) and target.value.id == "limiters":
-                            if isinstance(target.slice, ast.Constant) and isinstance(target.slice.value, str):
-                                expr_code = ast.unparse(val_node) if hasattr(ast, "unparse") and val_node is not None else ""
-                                extracted[target.slice.value] = expr_code
-                    elif isinstance(target, ast.Name) and target.id == "limiters":
-                        if isinstance(val_node, ast.Dict):
-                            for k_node, v_node in zip(val_node.keys, val_node.values):
-                                if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
-                                    expr_code = ast.unparse(v_node) if hasattr(ast, "unparse") else ""
-                                    extracted[k_node.value] = expr_code
+                        if (
+                            isinstance(target.value, ast.Name)
+                            and target.value.id == "limiters"
+                            and isinstance(target.slice, ast.Constant)
+                            and isinstance(target.slice.value, str)
+                        ):
+                            expr_code = ast.unparse(val_node) if hasattr(ast, "unparse") and val_node is not None else ""
+                            extracted[target.slice.value] = expr_code
+                    elif isinstance(target, ast.Name) and target.id == "limiters" and isinstance(val_node, ast.Dict):
+                        for k_node, v_node in zip(val_node.keys, val_node.values, strict=False):
+                            if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
+                                expr_code = ast.unparse(v_node) if hasattr(ast, "unparse") else ""
+                                extracted[k_node.value] = expr_code
             return extracted
 
         raw_limiters: dict[str, str] = {}
@@ -343,7 +348,7 @@ class ReactionSystemValidator:
                 lim_tree = ast.parse(self.limiters_path.read_text(encoding="utf-8"))
                 raw_limiters.update(_extract_limiters_from_ast(lim_tree))
             except Exception as e:
-                raise ValueError(f"Could not parse limiters file {self.limiters_path}: {e}")
+                raise ValueError(f"Could not parse limiters file {self.limiters_path}: {e}") from e
 
         # Expand limiters:
         # Base implicit limiter L_imp = 1 / (C + K) -> derive _implicit, _explicit, _inhibit
@@ -369,7 +374,7 @@ class ReactionSystemValidator:
 
     @staticmethod
     def parse_reaction_species(reaction_str: str) -> tuple[list[tuple[float, str]], list[tuple[float, str]]]:
-        """Parses a chemical reaction equation string into ``(reactants, products)``."""
+        """Parse a chemical reaction equation string into ``(reactants, products)``."""
         parsed = parse_reaction_string(reaction_str)
         return parsed.reactants, parsed.products
 
@@ -389,7 +394,7 @@ class ReactionSystemValidator:
         return tr
 
     def get_species_phase(self, sp: str) -> str:
-        """Returns 'liquid', 'solid', or 'mixed' for the given species.
+        """Return 'liquid', 'solid', or 'mixed' for the given species.
 
         Resolves aliases, isotopes, and equilibrium species back to their parent phase.
         """
@@ -412,7 +417,7 @@ class ReactionSystemValidator:
         return "liquid"
 
     def get_parent_species(self, sp: str) -> str:
-        """Returns the primary transport state variable name for a given species.
+        """Return the primary transport state variable name for a given species.
 
         E.g. HS -> H2S_tot, Fe2_liq -> Fe2_total, SO4 -> SO4.
         """
@@ -427,12 +432,17 @@ class ReactionSystemValidator:
         return sp
 
     def get_speciation_factor_expr(self, sp: str) -> str | None:
-        """Returns python code expression for the fraction of parent species, or None if 1.0.
-        
-        Derives the fraction expression dynamically from species_defs:
-        - If 'fraction' is defined, returns 'mp.<species_name.lower()>_frac' or the analytical string.
-        - If 'alias_of' is defined as '<parent>.<subphase>', returns 'mp.<parent>_<subphase>'.
-        - If 'isotope_of' is defined, inherits the base species' speciation factor expression.
+        """Return a Python expression for the parent speciation fraction, or ``None``.
+
+        Derives the fraction expression dynamically from ``species_defs``:
+
+        - If ``'fraction'`` is defined, returns ``f"mp.{sp.lower()}_frac"``.
+        - If ``'alias_of'`` is defined as ``'<parent>.<subphase>'`` (defaulting
+          ``<subphase>`` to ``'dissolved'`` when omitted) and the parent defines
+          ``'partition'`` or has ``phase == 'mixed'`` with subphase in
+          ``('dissolved', 'sorbed')``, returns
+          ``f"getattr(mp, '{parent_name}_{subphase}', getattr(mp, '{sp}', 1.0))"``.
+        - If ``'isotope_of'`` is defined, inherits the base species' expression.
         """
         meta = getattr(self, "species_defs", {}).get(sp)
         if isinstance(meta, dict):
@@ -462,14 +472,14 @@ class ReactionSystemValidator:
         return None
 
     def is_transport_species(self, sp: str) -> bool:
-        """Returns True if the species is an active transport PDE variable (include: True)."""
+        """Return True if the species is an active transport PDE variable (include: True)."""
         meta = getattr(self, "species_defs", {}).get(sp)
         if isinstance(meta, dict):
             return bool(meta.get("include", True))
         return sp in self.valid_species
 
     def get_isotope_standard_info(self, iso_sp: str, parent_sp: str | None = None) -> tuple[str, str, float]:
-        """Resolves (std_key, standard_name, ratio) for an isotope companion or parent species."""
+        """Resolve (std_key, standard_name, ratio) for an isotope companion or parent species."""
         meta = getattr(self, "species_defs", {}).get(iso_sp, {})
         std_name = meta.get("isotope_standard")
         if not std_name and parent_sp:
@@ -493,7 +503,7 @@ class ReactionSystemValidator:
         raise ValueError(f"[MANTIS ERROR] No isotope standard found for species '{iso_sp}'.")
 
     def get_species_element(self, sp: str) -> str | None:
-        """Resolves the element tracked by an isotope species or parent species."""
+        """Resolve the element tracked by an isotope species or parent species."""
         species_defs = getattr(self, "species_defs", {})
         meta = species_defs.get(sp, {})
         if "element" in meta:
@@ -512,7 +522,7 @@ class ReactionSystemValidator:
         return None
 
     def derive_isotope_species_maps(self, r: dict[str, Any]) -> list[dict[str, str]]:
-        """Derives or retrieves isotope species mappings grouped by element for a reaction."""
+        """Derive or retrieve isotope species mappings grouped by element for a reaction."""
         raw_map = self.derive_isotope_species_map(r)
         if not raw_map:
             return []
@@ -526,7 +536,7 @@ class ReactionSystemValidator:
         return list(groups.values())
 
     def derive_isotope_species_map(self, r: dict[str, Any]) -> dict[str, str]:
-        """Derives or retrieves the isotope species mapping for a reaction.
+        """Derive or retrieve the isotope species mapping for a reaction.
 
         If 'isotope_species' is explicitly provided in the reaction dictionary, it is used.
         Otherwise, it is automatically derived from the species involved in the reaction
@@ -571,20 +581,20 @@ class ReactionSystemValidator:
             meta = species_defs.get(sp, {})
             isotopes = meta.get("isotopes")
             if isinstance(isotopes, dict):
-                for iso_sp in isotopes.keys():
+                for iso_sp in isotopes:
                     derived_map[sp] = iso_sp
             parent = self.get_parent_species(sp)
             if parent and parent != sp:
                 p_meta = species_defs.get(parent, {})
                 p_isotopes = p_meta.get("isotopes")
                 if isinstance(p_isotopes, dict):
-                    for iso_sp in p_isotopes.keys():
+                    for iso_sp in p_isotopes:
                         derived_map[parent] = iso_sp
 
         return derived_map
 
     def validate_reaction(self, rxn_dict: dict[str, Any]) -> list[str]:
-        """Validates a single reaction dictionary. Returns a list of error messages (empty if valid)."""
+        """Validate a single reaction dictionary and return a list of error messages."""
         errors = []
         rxn_name = rxn_dict.get("reaction_name", "<unnamed_reaction>")
         rxn_str = rxn_dict.get("reaction", "")
@@ -812,11 +822,10 @@ class ReactionSystemValidator:
 
         # 6. Validate optional biomass species
         biomass_sp = rxn_dict.get("biomass")
-        if biomass_sp is not None:
-            if not isinstance(biomass_sp, str) or biomass_sp not in self.valid_species:
-                errors.append(
-                    f"[{rxn_name}] Biomass species '{biomass_sp}' is not defined in species.py."
-                )
+        if biomass_sp is not None and (not isinstance(biomass_sp, str) or biomass_sp not in self.valid_species):
+            errors.append(
+                f"[{rxn_name}] Biomass species '{biomass_sp}' is not defined in species.py."
+            )
 
         # 7. Validate optional bioenergetics block (Jin-Bethke)
         bio_cfg = rxn_dict.get("bioenergetics")
@@ -862,7 +871,7 @@ class ReactionSystemValidator:
         return errors
 
     def validate_reactions(self, reactions: list[dict[str, Any]]) -> list[str]:
-        """Validates all reactions in the specification list."""
+        """Validate all reactions in the specification list."""
         by_name, by_index = _find_reaction_line_numbers(self.reactions_path)
         rxn_file = self.reactions_path.name if self.reactions_path is not None else None
         all_errors = list(getattr(self.chem_table, "validation_errors", []))
@@ -897,7 +906,7 @@ class ReactionSystemValidator:
 
 
 def load_reactions_from_file(input_path: Path) -> list[dict[str, Any]]:
-    """Loads the reactions list from a chemical equations Python or JSON file."""
+    """Load the reactions list from a chemical equations Python or JSON file."""
     input_path = Path(input_path)
     if not input_path.exists():
         raise FilePathError(f"Input equations file not found: {input_path}", file_path=input_path)
@@ -934,6 +943,12 @@ class MantisArgumentParser(argparse.ArgumentParser):
     """ArgumentParser subclass ensuring backward compatibility aliases on parsed arguments."""
 
     def parse_args(self, args=None, namespace=None):
+        """Parse CLI arguments and populate backward-compatibility aliases.
+
+        Ensures ``input``, ``output``, and ``constants`` attributes exist on
+        the returned namespace, defaulting to ``reactions``, ``equations``, and
+        ``kinetic_constants`` respectively.
+        """
         ns = super().parse_args(args=args, namespace=namespace)
         if not hasattr(ns, "input") or ns.input is None:
             ns.input = getattr(ns, "reactions", None)
@@ -949,7 +964,7 @@ FiPyriteArgumentParser = MantisArgumentParser
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """Builds and returns the command line argument parser with full help descriptions."""
+    """Build and return the command line argument parser with full help descriptions."""
     parser = MantisArgumentParser(
         prog="generate_equation_system",
         description=(
@@ -1019,7 +1034,7 @@ def generate_equations(
     carbonate_override: dict[str, Any] | None = None,
     is_carbonate_override: bool | None = None,
 ) -> Path:
-    """Validates and compiles declarative reactions into an assembled equations module.
+    """Validate and compile declarative reactions into an assembled equations module.
 
     Parameters
     ----------
@@ -1037,6 +1052,12 @@ def generate_equations(
         If True, prints diagnostic output.
     validate_only : bool
         If True, performs cross-validation without writing output.
+    carbonate_override : dict[str, Any] or None, optional
+        Optional carbonate system override configuration forwarded to
+        :class:`ReactionSystemValidator`.
+    is_carbonate_override : bool or None, optional
+        Explicit flag overriding carbonate-system auto-detection in
+        :class:`ReactionSystemValidator`.
 
     Returns
     -------
@@ -1124,28 +1145,43 @@ def resolve_and_prepare_equations(
     experiment_name: str | None = None,
     base_dir: Path | None = None,
 ) -> tuple[Any, Path | None, Path | None]:
-    """Resolves reaction and equation files from p_dict, regenerates equations if outdated,
-    and dynamically imports the equations module.
+    """Resolve reaction and equation files from ``p_dict``, regenerate if outdated, and import.
+
+    If ``p_dict.get("reactions") == "__DIFFUSION_ONLY__"``, short-circuits file
+    resolution and returns ``(null_mod, None, None)``.
 
     Resolution scheme:
-      reactions: defaults to f"{experiment}_reactions.py"
-      equations: defaults to f"logs/{experiment}_equations.py" (bare filenames are placed in logs/)
-      kinetic_constants: defaults to "reaction_constants.py"
-      limiters: defaults to "limiters.py"
+      - ``reactions``: defaults to ``f"{experiment}_reactions.py"``
+      - ``equations``: defaults to ``f"logs/{experiment}_equations.py"`` (bare filenames are placed in ``logs/``)
+      - ``kinetic_constants``: defaults to ``"reaction_constants.py"``
+      - ``species``: defaults to ``"species.py"``
+      - ``limiters``: defaults to ``"limiters.py"`` if present in ``base_dir`` or ``cwd``, else ``None``
+
+    Regeneration is also triggered by ``force_regen`` / ``rebuild_equations``,
+    a missing ``def diagenetic_reactions``, a missing or changed
+    ``schema_fingerprint``, or any ``mantis/*.py`` file being newer than
+    ``equations_path``.
+
+    Mutates ``p_dict`` in place (setting ``reactions_module``, ``reactions_path``,
+    ``equations_path``, and ``reaction_constants`` if not already callable),
+    inserts resolved directories into ``sys.path``, and registers the loaded
+    module in ``sys.modules``.
 
     Parameters
     ----------
     p_dict : dict
         Parameter dictionary passed to the simulation.
     experiment_name : str, optional
-        Name of the experiment stem. If None, derived from p_dict["experiment"].
+        Fallback experiment stem used when ``p_dict.get("experiment")`` is
+        missing or falsy (defaults to ``"pyrite"`` if both are unset).
     base_dir : Path, optional
         Base directory to search for experiment files. Defaults to cwd or experiment file parent.
 
     Returns
     -------
-    Tuple[module, Path, Path]
-        (loaded_equations_module, resolved_reactions_path, resolved_equations_path)
+    tuple[Any, Path | None, Path | None]
+        ``(loaded_equations_module, resolved_reactions_path, resolved_equations_path)``;
+        both paths are ``None`` in ``"__DIFFUSION_ONLY__"`` mode.
 
     """
     exp = p_dict.get("experiment") or experiment_name or "pyrite"
@@ -1334,6 +1370,7 @@ class ReactionCategory(str):
         products: list[tuple[float, str]] | None = None,
         canonical_name: str = "",
     ):
+        """Create a reaction category string carrying phase and mechanism metadata."""
         obj = super().__new__(cls, value)
         obj.mechanism = mechanism
         obj.phase_archetype = phase_archetype
@@ -1349,6 +1386,7 @@ class EquationSystemGenerator:
     """Generates an assembled equations.py module with an analytical chemical Jacobian."""
 
     def __init__(self, reactions: list[dict[str, Any]], validator: ReactionSystemValidator):
+        """Initialize the code generator with reaction definitions and a validator."""
         self.reactions = reactions
         self.validator = validator
 
@@ -3039,7 +3077,7 @@ class EquationSystemGenerator:
         return lines
 
     def generate_code(self) -> str:
-        """Generates complete Python source for equations.py."""
+        """Generate complete Python source for equations.py."""
         code = []
         code.extend([
             '# -----------------------------------------------------------------------------',
@@ -3129,8 +3167,8 @@ class EquationSystemGenerator:
             '# -----------------------------------------------------------------------------',
             '',
             'def compute_chemical_jacobian(c, mp, k, species_names):',
-            '    """Analytically evaluates the N x S x S chemical Jacobian J[i, s, m] = dR_s / dC_m.',
-            '    Derived analytically from the reaction rate laws to machine precision.',
+            '    """Evaluate the N x S x S analytical chemical Jacobian J[i, s, m] = dR_s / dC_m.',
+            '    Omits bioenergetic reactions, 0th-order kinetic reactions, and limiter derivatives.',
             '    """',
             '    N = len(c[species_names[0]])',
             '    S = len(species_names)',
@@ -3225,7 +3263,7 @@ class EquationSystemGenerator:
             '    _external_get_limiters = None',
             '',
             'def get_limiters(c, mp):',
-            '    """Calculates phase-corrected Monod and inhibition limiters dynamically."""',
+            '    """Evaluate dynamic Monod/inhibition limiters and update active speciation."""',
             '    if _external_get_limiters is not None:',
             '        return _external_get_limiters(c, mp)',
             '    if hasattr(c, "TA") and hasattr(c, "DIC"):',
@@ -3239,12 +3277,11 @@ class EquationSystemGenerator:
 
         # Scan limiter expressions to identify all half-saturation constants (K_*, Km_*, Kin_*)
         detected_k_constants = set()
-        for lim_name, expr in self.validator.limiters_defs.items():
+        for _lim_name, expr in self.validator.limiters_defs.items():
             for m in re.finditer(r'\b(K(?:m|in)?_[A-Za-z0-9_]+)\b', expr):
                 detected_k_constants.add(m.group(1))
 
         # Dynamically extract half-saturation constants without erroneous phase scaling (constants are in native phase units)
-        species_defs = getattr(self.validator, "species_defs", {})
         k_extract_lines = []
         for k_name in sorted(detected_k_constants):
             k_extract_lines.append(f'    {k_name} = getattr(mp, "{k_name}", 0.0)')

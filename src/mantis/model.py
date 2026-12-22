@@ -1,31 +1,34 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Unified, declarative DiageneticModel interface for MANTIS reaction-transport simulations.
 
 Provides a clean object-oriented entry point that:
+
 - Automatically resolves paths relative to the calling script.
 - Centralizes species, phases, dynamic speciation, and default boundary conditions.
-- Extracts pH from species.py (Hplus['bc']['pH']) as a single source of truth.
+- Resolves pH from ``configure(pH=...)``, module-level ``pH`` in ``species.py``,
+  ``species_defs["Hplus"]["bc_top"]["Dirichlet"]``, or
+  ``carbonate_equilibrium_chemistry["pH"]``.
 - Sets bioirrigation explicitly to zero by default.
-- Provides built-in CLI argument parsing (--help, --solver, --video).
+- Provides built-in CLI argument parsing (``--help``, ``--solver``, ``--video``).
 """
+
+from __future__ import annotations
 
 import argparse
 import ast
@@ -76,7 +79,8 @@ class DiageneticModelResult:
     k : data_container
         Reaction rate constants and half-saturation parameters.
     species_list : list of str
-        List of transport species active in the PDE solve.
+        All species in the model (including diagnostic and speciated species;
+        populated from ``self._species_all``).
     z : numpy.ndarray
         Sediment depth coordinates at cell centers [m].
     D_mol : data_container
@@ -84,7 +88,8 @@ class DiageneticModelResult:
     diagenetic_reactions : callable
         Compiled function evaluating reaction source/sink rates.
     converged : str
-        Simulation termination status (e.g. 'steady state reached', 'max time reached').
+        Simulation completion indicator (``"Yes"`` if ``max_steps`` was not
+        reached, otherwise ``"No"``).
     step : int
         Total number of adaptive time steps completed.
     total_time : float
@@ -93,6 +98,10 @@ class DiageneticModelResult:
         Tabular dataframe containing depth profiles of concentrations and rates.
     fqfn : str or None, optional
         Fully qualified file path to saved CSV output.
+    cpu_time : float, optional
+        Elapsed CPU time for the run [seconds]. Default is ``0.0``.
+    wall_time : float, optional
+        Elapsed wall-clock time for the run [seconds]. Default is ``0.0``.
 
     """
 
@@ -323,7 +332,14 @@ class DiageneticModel:
     --------
     >>> from mantis import DiageneticModel
     >>> model = DiageneticModel(species="species.py", reactions="reactions.py")
-    >>> model.configure(w="0.2 cm/yr", t_end="10 kyr", max_depth="0.5 m")
+    >>> model.configure(
+    ...     temp=4.0,
+    ...     salinity=35.0,
+    ...     pressure=1.0,
+    ...     w="0.2 cm/yr",
+    ...     t_end="10 kyr",
+    ...     grid_setup=[[0.0, 0.5, 0.0001, 0.01]],
+    ... )
     >>> result = model.run()
     >>> df, csv_path = result.save_csv()
 
@@ -407,7 +423,7 @@ class DiageneticModel:
         self._init_defaults()
 
     def _exit_with_missing_file_error(self, filename: str | Path, file_description: str) -> None:
-        """Prints a user-friendly error message and exits when a simulation file cannot be found."""
+        """Print a user-friendly error message and exit when a simulation file cannot be found."""
         print(f"\n[MANTIS ERROR] Could not find {file_description}: '{filename}'", file=sys.stderr)
         print("Searched locations:", file=sys.stderr)
         print(f"  • Current working directory: {Path.cwd()}", file=sys.stderr)
@@ -421,14 +437,18 @@ class DiageneticModel:
         sys.exit(1)
 
     def validate_simulation_files(self) -> None:
-        """Validates that all required files describing the simulation exist in cwd or model directory."""
+        """Validate that all required files describing the simulation exist in cwd or model directory."""
         if not self.species_file.exists():
             self._exit_with_missing_file_error(self._orig_species, "species definitions file")
         if self._orig_reactions is not None and self.reactions_file is not None and not self.reactions_file.exists():
             self._exit_with_missing_file_error(self._orig_reactions, "declarative reactions file")
-        if self._orig_constants is not None and self.constants_file is not None and not self.constants_file.exists():
-            if not self.is_diffusion_only:
-                self._exit_with_missing_file_error(self._orig_constants, "reaction constants file")
+        if (
+            self._orig_constants is not None
+            and self.constants_file is not None
+            and not self.constants_file.exists()
+            and not self.is_diffusion_only
+        ):
+            self._exit_with_missing_file_error(self._orig_constants, "reaction constants file")
         if self._orig_limiters is not None and self.limiters_file is not None and not self.limiters_file.exists():
             self._exit_with_missing_file_error(self._orig_limiters, "limiters file")
 
@@ -461,7 +481,7 @@ class DiageneticModel:
         return (Path.cwd() / p).resolve()
 
     def _init_defaults(self) -> None:
-        """Initializes default numerical solver, video output, and experiment metadata parameters."""
+        """Initialize default numerical solver, video output, and experiment metadata parameters."""
         Q_ = self.Q_
         self.p_dict.update({
             # Experiment metadata
@@ -647,10 +667,11 @@ class DiageneticModel:
         and converted into canonical SI simulation units:
 
         - **Time**: converted to seconds (e.g. ``t_end='2 kyr'``, ``dt_max='1 year'``, ``dt_min='1 s'``)
-        - **Length**: converted to meters (e.g. ``max_depth='0.5 m'``, ``initial_spacing='0.01 mm'``)
+        - **Length**: converted to meters (e.g. ``display_length='0.5 m'``, ``dbl='1 mm'``)
         - **Advection Velocity**: converted to m/s (e.g. ``w='0.2 cm/yr'``)
         - **Diffusion / Bioturbation**: converted to m²/s (e.g. ``BT0='4 cm^2/year'``)
         - **Irrigation Rate**: converted to 1/s (e.g. ``BI0='0.1 /year'``)
+        - **Pressure**: converted to bar (e.g. ``pressure='50 bar'``, ``'1 atm'``, ``'500 dbar'``)
         - **Concentration**: converted to mol/m³ (e.g. ``'0.001 umol/cm^3'``)
         - **Flux**: converted to mol/(m²·s) (e.g. ``'1.2 mol/(m^2*yr)'``)
 
@@ -660,30 +681,39 @@ class DiageneticModel:
             Named configuration parameters. Supported options include:
 
             **Grid & Domain Dimensions**
-            * ``max_depth`` (float or str, default=1.0 m): Total vertical depth of the modeled sediment column.
+            * ``grid_setup`` (list of lists, default=``[[0.0, 0.5, 0.0001, 0.01]]``): Piecewise grid specification passed to ``make_grid_from_sections``.
             * ``display_length`` (float or str, optional): Vertical column depth shown in video frames and PDF plots.
-            * ``initial_spacing`` or ``dx_min`` (float or str, default=0.1 mm): Grid resolution at the sediment-water interface.
-            * ``grid_sections`` (list of tuples): Non-uniform piecewise grid definition ``[(fraction, cells), ...]``.
+            * ``max_depth`` (float or str, optional): Deprecated/ignored during ``setup()``; overwritten by ``float(mesh.faceCoordinates[-1])`` from ``grid_setup`` (default domain depth is ``0.5 m``).
 
             **Duration & Adaptive Timestepping**
             * ``t_end`` (float or str, default='1 kyr'): Total physical duration to simulate.
+            * ``max_steps`` (int or None, default=None): Optional hard limit on total time steps.
             * ``dt_init`` (float or str, default='1 day'): Initial time step size.
             * ``dt_min`` (float or str, default='1 minute'): Minimum allowable time step size before aborting.
             * ``dt_max`` (float or str, default='1 year'): Maximum ceiling on adaptive time step expansion.
-            * ``dt_tolerance`` (float, default=1e-5): Error threshold controlling adaptive time step growth.
-            * ``steady_state_tolerance`` (float, default=1e-5): Spatial-L2 RMS rate-of-change threshold in ``(mol/m^3)/yr`` to declare steady-state (``dt``-independent, numerically equivalent to per-step spatial-L2 change at ``dt = 1 year``).
+            * ``steady_state_tolerance`` or ``dt_tolerance`` (float, default=1e-5): Aliases setting the spatial-L2 RMS rate-of-change threshold in ``(mol/m^3)/yr`` to declare steady state (``dt``-independent, numerically equivalent to per-step spatial-L2 change at ``dt = 1 year``). Adaptive step-size growth is controlled by Newton iteration counts, not ``dt_tolerance``.
 
             **Transport & Environment**
-            * ``temp`` (float or list, required): Sediment temperature in degrees Celsius (scalar or ``[T_top, T_bottom]``). Must be explicitly configured.
+            * ``temp`` (float, list, or np.ndarray, required): Sediment temperature in degrees Celsius (scalar, ``[T_top, T_bottom]``, or 1D array of length ``grid_points``). Must be explicitly configured.
             * ``salinity`` (float or str, required): Bottom-water salinity in PSU (e.g. ``35.0``, or ``0.0`` for freshwater; standalone ``diff_lib`` defaults to ``0.0``). Must be explicitly configured (either here or inside ``speciation['carbonate_system']``).
             * ``pressure`` (float or str, required): Total pressure at the SWI in bar (accepts unit strings like ``'50 bar'``, ``'1 atm'``, ``'500 dbar'``; standalone ``diff_lib`` defaults to ``1.0``). Must be explicitly configured (either here or inside ``speciation['carbonate_system']``).
-            * ``w`` (float or str, default=0.0): Sediment accumulation rate / burial velocity (e.g. ``'0.1 cm/yr'``).
+            * ``w`` (float, str, or callable, default='0.2 cm/yr'): Sediment accumulation rate / burial velocity (scalar, unit string, or time-dependent callable ``w(t)``).
+            * ``advection`` (float or str, default=0.0): External porewater advection velocity relative to burial.
+            * ``phi`` (float, dict, or callable, optional): Porosity specification as a scalar, dict (``top``, ``bottom``/``inf``, ``half_depth``/``decay``, ``compaction_mode``, ``compaction_timescale``), or callable ``phi(z)`` / ``phi(z, t)``.
             * ``diffusive_boundary_layer`` or ``dbl`` (float or str, default=0.0): Thickness of stagnant boundary layer above SWI.
             * ``bioturbation`` (dict): Bulk biodiffusion parameterization, e.g. ``{'BT0': '4 cm^2/yr', 'depth': '10 cm', 'profile': 'exponential', 'solutes': True}``. Set ``'solutes': False`` to apply biodiffusion exclusively to solid/sorbed phases.
             * ``bioirrigation`` (dict): Solute flushing parameterization, e.g. ``{'BI0': '2 /yr', 'depth': '5 cm', 'profile': 'exponential'}``.
+            * ``species_resolved_diffusion`` (bool, default=True): Enable species-resolved differential diffusion for lumped acid-base pools.
+            * ``bc_overrides`` (dict, optional): Per-species boundary condition overrides.
 
-            **Chemical & Solver Settings**
+            **Chemical, Thermodynamics & Solver Settings**
             * ``pH`` (float, optional): Fixed or master water-column pH.
+            * ``carbonate_equilibrium_chemistry`` (dict, optional): Override configuration for seawater carbonate system thermodynamics.
+            * ``isotopes`` (bool, default=True): Enable isotope tracking when defined in ``species.py``.
+            * ``thermodynamics_file`` (str or Path, optional): Path to custom thermodynamic data module for bioenergetic reactions.
+            * ``activity_model`` (str, optional): Aqueous activity model (``'ideal'``, ``'davies'``, or ``'b_dot'``).
+            * ``dG_atp`` (float or str, optional): ATP synthesis free energy threshold for bioenergetic reactions.
+            * ``state_data`` (str or Path, optional): Path to an ``.npz`` state file to restart from.
             * ``solver`` (str, default='monolithic'): Nonlinear solver engine (``'monolithic'``).
             * ``newton_tol`` (float, default=1e-3): Convergence tolerance for block Newton iterations.
             * ``newton_norm`` (str, default='linf'): Residual norm metric (``'linf'`` or ``'wrms'``).
@@ -692,13 +722,26 @@ class DiageneticModel:
             * ``newton_max_acceptable`` (int, default=8): Iterations threshold before time step reduction.
             * ``use_numerical_jacobian`` (bool, default=False): Fall back to finite-difference numerical Jacobian.
             * ``blas_threads`` (int or None, default=None): Max BLAS/LAPACK threads during linear solves (``None`` = auto policy).
-            * ``check_reactant_coexistence`` (bool, default=False): Verify mutual exclusivity of designated reactants.
+            * ``check_reactant_coexistence`` (bool, default=True): Verify mutual exclusivity of designated reactants after the run.
             * ``grid_diagnostics`` (bool, default=False): Force printing the post-simulation grid coarsening report even if cell savings are <= 35%.
+            * ``save_report`` (bool, default=True): Automatically save simulation report files after ``run()``.
+            * ``report_dir`` (str or Path, optional): Output directory for generated simulation reports.
+            * ``verbose`` (bool, default=True): Enable diagnostic logging during setup and execution.
 
             **Live Video Recording**
-            * ``video_dt`` (float, str, or None, default=None): Time interval between video frames (e.g. ``'10 yr'``).
+            * ``video`` or ``video_dt`` (float, str, or None, default=None): Time interval between video frames (e.g. ``'10 yr'``).
             * ``video_dpi`` (int, default=120): Output resolution for generated video frames.
-            * ``video_workers`` (int or None, optional): Background thread/process count for rendering.
+            * ``video_workers`` (int or None, optional): Background worker process count for rendering.
+            * ``video_queue_size`` (int, default=100): Maximum buffered frames in the video queue.
+            * ``video_resume_threshold`` (int, default=50): Occupancy threshold at which consumers proactively wake waiting producers.
+
+            **Server / Lock-Step Coupling Mode**
+            * ``server_mode`` (bool, default=False): Enable Unix-socket IPC lock-step coupling.
+            * ``server_waits_for_steady_state`` (bool, default=False): Wait for steady state between IPC exchanges.
+            * ``server_waits_for`` (list of str, optional): Input fields expected from the external client.
+            * ``server_returns`` (list of str or None, optional): Output fields returned to the external client.
+            * ``server_socket`` (str or None, optional): Unix domain socket path for IPC.
+            * ``server_timeout`` (float or None, optional): Socket wait timeout [seconds].
 
         Returns
         -------
@@ -802,7 +845,7 @@ class DiageneticModel:
         return self
 
     def parse_cli_args(self, args: list[str] | None = None) -> None:
-        """Parses CLI arguments if requested, supporting category inspection and option overrides."""
+        """Parse CLI arguments if requested, supporting category inspection and option overrides."""
         cur_solver = self.p_dict.get("solver", "monolithic")
         cur_tol = self.p_dict.get("newton_tol", 1e-3)
         cur_jac = self.p_dict.get("use_numerical_jacobian", False)
@@ -1092,7 +1135,7 @@ class DiageneticModel:
             self.configure(server_socket=parsed.server_socket)
 
     def _load_species_definitions(self) -> dict[str, Any]:
-        """Loads and parses the species definitions dictionary from species.py."""
+        """Load and parse the species definitions dictionary from species.py."""
         if not self.species_file.exists():
             self._exit_with_missing_file_error(self._orig_species, "species definitions file")
         spec = importlib.util.spec_from_file_location("species_mod", self.species_file)
@@ -1119,15 +1162,19 @@ class DiageneticModel:
                 for node in rxn_tree.body:
                     if isinstance(node, ast.Assign):
                         for target in node.targets:
-                            if isinstance(target, ast.Name) and target.id == "reactions":
-                                if isinstance(node.value, (ast.List, ast.Tuple)) and len(node.value.elts) == 0:
-                                    return True
+                            if (
+                                isinstance(target, ast.Name)
+                                and target.id == "reactions"
+                                and isinstance(node.value, (ast.List, ast.Tuple))
+                                and len(node.value.elts) == 0
+                            ):
+                                return True
             except Exception:
                 pass
         return False
 
     def check_requires_ph(self, species_defs: dict[str, Any], speciation_defs: dict[str, Any]) -> tuple[bool, str]:
-        """Detects whether the chemical model (species, speciation, reactions, or kinetic constants) requires pH."""
+        """Detect whether the chemical model (species, speciation, reactions, or kinetic constants) requires pH."""
         ph_re = re.compile(r"\b(pH|Hplus|H\+)\b")
 
         # 1. Species definitions (skip auto-synthesized placeholder entries from carbonate_system)
@@ -1155,9 +1202,8 @@ class DiageneticModel:
                 if not isinstance(sys_cfg, dict):
                     continue
                 for sub_k, sub_v in sys_cfg.get("species", {}).items():
-                    if isinstance(sub_v, dict) and isinstance(sub_v.get("fraction"), str):
-                        if ph_re.search(sub_v["fraction"]):
-                            return True, f"speciation '{sys_name}.{sub_k}' fraction expression"
+                    if isinstance(sub_v, dict) and isinstance(sub_v.get("fraction"), str) and ph_re.search(sub_v["fraction"]):
+                        return True, f"speciation '{sys_name}.{sub_k}' fraction expression"
                 for f_k, f_expr in sys_cfg.get("fractions", {}).items():
                     if isinstance(f_expr, str) and ph_re.search(f_expr):
                         return True, f"speciation '{sys_name}' partition fraction '{f_k}'"
@@ -1174,17 +1220,15 @@ class DiageneticModel:
                                 for sub in ast.walk(node.value):
                                     if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id in ("pH", "Hplus"):
                                         return True, f"kinetic_constants uses variable '{sub.id}'"
-                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                        if ph_re.search(sub.value):
-                                            return True, f"kinetic_constants references '{sub.value}'"
+                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and ph_re.search(sub.value):
+                                        return True, f"kinetic_constants references '{sub.value}'"
                     if isinstance(node, ast.FunctionDef) and node.name == "get_reaction_constants":
                         for stmt in node.body:
                             for sub in ast.walk(stmt):
                                 if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load) and sub.id in ("pH", "Hplus"):
                                     return True, f"get_reaction_constants uses variable '{sub.id}'"
-                                if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                    if ph_re.search(sub.value):
-                                        return True, f"get_reaction_constants references '{sub.value}'"
+                                if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and ph_re.search(sub.value):
+                                    return True, f"get_reaction_constants references '{sub.value}'"
             except Exception:
                 pass
 
@@ -1202,15 +1246,14 @@ class DiageneticModel:
                                 for sub in ast.walk(node.value):
                                     if isinstance(sub, ast.Name) and sub.id in ("pH", "Hplus"):
                                         return True, f"limiters reference '{sub.id}'"
-                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                        if ph_re.search(sub.value):
-                                            return True, f"limiters reference '{sub.value}'"
+                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and ph_re.search(sub.value):
+                                        return True, f"limiters reference '{sub.value}'"
                             elif target.id == "reactions" and isinstance(node.value, (ast.List, ast.Tuple)):
                                 for elt in node.value.elts:
                                     if not isinstance(elt, ast.Dict):
                                         continue
                                     kv: dict[str, ast.expr] = {}
-                                    for k_node, v_node in zip(elt.keys, elt.values):
+                                    for k_node, v_node in zip(elt.keys, elt.values, strict=False):
                                         if isinstance(k_node, ast.Constant) and isinstance(k_node.value, str):
                                             kv[k_node.value] = v_node
                                     rxn_str_val = ""
@@ -1232,16 +1275,14 @@ class DiageneticModel:
                                         for sub in ast.walk(v_node):
                                             if isinstance(sub, ast.Name) and sub.id in ("pH", "Hplus"):
                                                 return True, f"reactions file references '{sub.id}'"
-                                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                                if ph_re.search(sub.value):
-                                                    return True, f"reactions file references '{sub.value}'"
+                                            if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and ph_re.search(sub.value):
+                                                return True, f"reactions file references '{sub.value}'"
                             elif target.id == "reactions":
                                 for sub in ast.walk(node.value):
                                     if isinstance(sub, ast.Name) and sub.id in ("pH", "Hplus"):
                                         return True, f"reactions file references '{sub.id}'"
-                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
-                                        if ph_re.search(sub.value):
-                                            return True, f"reactions file references '{sub.value}'"
+                                    if isinstance(sub, ast.Constant) and isinstance(sub.value, str) and ph_re.search(sub.value):
+                                        return True, f"reactions file references '{sub.value}'"
             except Exception:
                 pass
 
@@ -1250,14 +1291,23 @@ class DiageneticModel:
     def classify_jacobian_strategy(self) -> tuple[bool, str]:
         """Classify whether the model requires the vectorized numerical Jacobian or analytical Jacobian.
 
-        Classification Heuristic:
-        - Tier 1 (Static / Uncoupled Speciation): All speciation fractions are constant scalars or depend only on fixed constants.
-        - Tier 2 (Implicit / Iterative / Coupled Speciation): Speciation fractions dynamically couple multiple primary state variables.
+        Forces ``requires_numerical = True`` when any of the following apply:
+
+        - Procedural speciation hooks or dynamically coupled speciation fractions
+          (including nonlinear self-sorption depending on its own parent species
+          when reactions are present).
+        - Dynamic carbonate equilibrium coupled to mineral saturation states.
+        - Bioenergetic (Jin-Bethke) reactions.
+        - Reactions using ``isotope_backflux``.
+        - Limiters or inhibitors that couple two or more species, apply
+          nonlinear math functions (e.g. ``exp``, ``log``, ``where``, ``tanh``,
+          ``erf``) to species concentrations, or depend on species concentrations
+          in zero-order reactions.
 
         Returns
         -------
         tuple of (bool, str)
-            (requires_numerical, rationale)
+            ``(requires_numerical, rationale)``
         """
         species_defs = getattr(self.mp, "species_defs", {})
         speciation_defs = getattr(self.mp, "speciation", {})
@@ -1531,8 +1581,21 @@ class DiageneticModel:
 
         return sal_val, p0_bar
 
-    def setup(self, plot_queue=None) -> tuple[data_container, data_container, data_container, list[str], np.ndarray, data_container, Any]:
-        """Assembles grid, species variables, transport coefficients, and compiles reaction equations."""
+    def setup(self) -> tuple[data_container, data_container, data_container, list[str], np.ndarray, data_container, Any]:
+        """Assemble grid, species variables, transport coefficients, and reaction equations.
+
+        Initializes carbonate thermodynamics, acid-base presets, bioenergetic
+        thermodynamics, prescribed or age-coupled compaction, species-resolved
+        diffusion defaults, Peclet number diagnostics, and server-mode IPC
+        specifications. Calls ``sys.exit(1)`` on missing required files, missing
+        ``temp``/``salinity``/``pressure``, missing ``bc_top`` definitions,
+        over/underdefined carbonate systems, or missing required ``pH``.
+
+        Returns
+        -------
+        tuple
+            7-tuple ``(mp, c, k, species_transport, z, D_mol, diagenetic_reactions)``.
+        """
         self.validate_simulation_files()
         self.mp.update(self.p_dict)
         self.mp._caller_dir = str(self.base_dir)
@@ -1728,7 +1791,7 @@ class DiageneticModel:
                 k_raw = calc_fn(temp_c=t_val, salinity=sal_v, pressure_bar=p_val, ph_scale=ph_sc_v)
                 k_tuple = k_raw if isinstance(k_raw, tuple) else (k_raw,)
                 new_consts: dict[str, Any] = {}
-                for c_name, k_item in zip(p_info["const_names"], k_tuple):
+                for c_name, k_item in zip(p_info["const_names"], k_tuple, strict=False):
                     arr_k = np.asarray(k_item, dtype=np.float64)
                     pk_arr = -np.log10(np.maximum(arr_k, 1e-30))
                     new_consts[f"p{c_name}"] = float(pk_arr) if np.ndim(pk_arr) == 0 else pk_arr
@@ -1758,6 +1821,7 @@ class DiageneticModel:
                 parent_raw = sp_m.get("alias_of") or sp_m.get("equilibrium_of") or sp_n
                 parent_name = str(parent_raw).split(".", 1)[0]
                 p_conc: float | None = None
+
                 def _to_conc(v: Any) -> float:
                     if isinstance(v, str):
                         return float(self.Q_(v).to("mol/m^3").magnitude)
@@ -2556,7 +2620,7 @@ class DiageneticModel:
 
         dbl_val = float(self.p_dict.get("diffusive_boundary_layer", self.p_dict.get("dbl", 0.0)))
         if dbl_val > 0.0:
-            for sp_name, b_entry in bc_map.items():
+            for _sp_name, b_entry in bc_map.items():
                 if b_entry.get("phase") == "liquid" and "dbl" not in b_entry:
                     b_entry["dbl"] = dbl_val
 
@@ -2695,7 +2759,7 @@ class DiageneticModel:
                             d_val = diff_fn(**kwargs)
                             setattr(D_mol, sp_name, d_val)
                         except Exception as e:
-                            raise RuntimeError(f"Failed to compute diffusion for '{sp_name}' with {fn_name}(): {e}")
+                            raise RuntimeError(f"Failed to compute diffusion for '{sp_name}' with {fn_name}(): {e}") from e
                     else:
                         raise AttributeError(f"Diffusion function '{fn_name}' for species '{sp_name}' not found in species.py or diff_lib.")
 
@@ -2878,7 +2942,7 @@ class DiageneticModel:
             w_top = float(self.mp.w) * (1.0 - phi_bottom) / np.maximum(1.0 - phi_top, 1e-6)
 
         def _eval_init(init_raw: Any) -> Any:
-            """Evaluates initial condition specifications (scalars, units, callables, or spatial expressions)."""
+            """Evaluate initial condition specifications (scalars, units, callables, or spatial expressions)."""
             if callable(init_raw):
                 return np.asarray(init_raw(z), dtype=np.float64)
             if isinstance(init_raw, str):
@@ -3030,7 +3094,12 @@ class DiageneticModel:
         return self.mp, c, k, species_transport, z, D_mol, eq_mod.diagenetic_reactions
 
     def run(self, plot_queue=None, **override_kwargs) -> DiageneticModelResult:
-        """Run the reactive transport simulation to completion or steady-state.
+        """Run the reactive transport simulation to completion or steady state.
+
+        After the solver finishes, runs :func:`check_reactant_coexistence` by
+        default (controlled by ``check_reactant_coexistence=True``) and writes
+        simulation report files via :meth:`DiageneticModelResult.save_report`
+        by default (controlled by ``save_report=True``).
 
         Parameters
         ----------
@@ -3049,7 +3118,7 @@ class DiageneticModel:
         if override_kwargs:
             self.configure(**override_kwargs)
 
-        self.setup(plot_queue=plot_queue)
+        self.setup()
 
         # Record simulation start metrics
         import time

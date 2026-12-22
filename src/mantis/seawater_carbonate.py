@@ -1,20 +1,20 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
 """Marine carbonate system thermodynamics and chemical speciation.
 
 Thermodynamic equilibrium calculations for the marine carbonate system as a function
@@ -78,8 +78,8 @@ class CarbonateConstants:
     salinity: float | np.ndarray
     pressure_bar: float | np.ndarray
     rho_sw: float | np.ndarray        # kg/m^3
-    K1: float | np.ndarray            # mol/m^3 (= mmol/L)
-    K2: float | np.ndarray            # mol/m^3 (= mmol/L)
+    K1: float | np.ndarray            # mol/kg-SW
+    K2: float | np.ndarray            # mol/kg-SW
     pK1: float | np.ndarray
     pK2: float | np.ndarray
     Ksp_calcite: float | np.ndarray   # (mol/m^3)^2 (= (mmol/L)^2)
@@ -158,16 +158,16 @@ def calc_bisulfate_constant(
     P_bar = _maybe_scalar(pressure_bar)
 
     # Ionic strength on free scale (Dickson 1990)
-    I = 19.924 * S / (1000.0 - 1.005 * S)
+    ion_str = 19.924 * S / (1000.0 - 1.005 * S)
 
     ln_Ks_0 = (
         -4276.1 / T_k
         + 141.328
         - 23.093 * np.log(T_k)
-        + (-13856.0 / T_k + 324.57 - 47.986 * np.log(T_k)) * np.sqrt(I)
-        + (35474.0 / T_k - 771.54 + 114.723 * np.log(T_k)) * I
-        - (2698.0 / T_k) * (I**1.5)
-        + (1776.0 / T_k) * (I**2)
+        + (-13856.0 / T_k + 324.57 - 47.986 * np.log(T_k)) * np.sqrt(ion_str)
+        + (35474.0 / T_k - 771.54 + 114.723 * np.log(T_k)) * ion_str
+        - (2698.0 / T_k) * (ion_str**1.5)
+        + (1776.0 / T_k) * (ion_str**2)
         + np.log(1.0 - 0.001005 * S)
     )
     Ks_0 = np.exp(ln_Ks_0)
@@ -353,7 +353,13 @@ def _total_to_free_scale(
     pressure_bar: float | np.ndarray,
     ph_scale: str,
 ) -> tuple[float | np.ndarray, float | np.ndarray]:
-    """Convert a Total-scale dissociation constant to Free scale if requested."""
+    """Convert a Total-scale dissociation constant to Free scale if requested.
+
+    Returns
+    -------
+    tuple[float | np.ndarray, float | np.ndarray]
+        ``(k_converted, scale_factor)`` where ``scale_factor = 1 + S_T / K_S``.
+    """
     scale_norm = _validate_ph_scale(ph_scale)
     ks_p = calc_bisulfate_constant(temp_c=temp_c, salinity=salinity, pressure_bar=pressure_bar)
     st = calc_total_sulfate(salinity=salinity)
@@ -561,15 +567,15 @@ def calc_silicate_constant(
     T_k = T_c + 273.15
     S = _maybe_scalar(salinity)
     P_bar = _maybe_scalar(pressure_bar)
-    I = 19.924 * S / (1000.0 - 1.005 * S)
+    ion_str = 19.924 * S / (1000.0 - 1.005 * S)
 
     ln_ksi_0 = (
         -8904.2 / T_k
         + 117.385
         - 19.334 * np.log(T_k)
-        + (-458.79 / T_k + 3.5913) * np.sqrt(I)
-        + (188.74 / T_k - 1.5998) * I
-        + (-12.1652 / T_k + 0.07871) * (I**2)
+        + (-458.79 / T_k + 3.5913) * np.sqrt(ion_str)
+        + (188.74 / T_k - 1.5998) * ion_str
+        + (-12.1652 / T_k + 0.07871) * (ion_str**2)
         + np.log(1.0 - 0.001005 * S)
     )
     delta_v = -29.48 + 0.1622 * T_c - 0.002608 * (T_c**2)

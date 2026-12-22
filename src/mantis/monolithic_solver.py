@@ -1,21 +1,19 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Monolithic Block Newton-Raphson Solver for MANTIS.
 
@@ -27,6 +25,9 @@ Eliminates decoupled Picard/Gauss-Seidel cross-species lag oscillations by
 solving all chemical species simultaneously with a fully coupled chemical Jacobian.
 """
 
+from __future__ import annotations
+
+import contextlib
 import copy
 import math
 import sys
@@ -53,7 +54,7 @@ from .diff_lib import (
     resolve_speciated_term_array,
     save_state,
 )
-from .live_plot_lib import parse_time_to_seconds, save_final_pdf, write_to_queue_async
+from .live_plot_lib import parse_time_to_seconds, write_to_queue_async
 from .solvers_numba import (
     blas_thread_limit,
     compute_species_residual_linf,
@@ -71,9 +72,12 @@ SEC_PER_YEAR = 365.25 * 86400.0
 
 @dataclass
 class AdaptiveDT:
-    """Advanced PID-controlled adaptive time stepping.
+    """PID-controlled adaptive time stepping with optional failure governors.
 
-    Uses standard H211B controller logic for smooth step size adaptation.
+    Adapts step sizes using a standard PID controller
+    ``(err_prev / err)**kP * (err_ref / err)**kI * (err_ref / err_prev)**kD``
+    with optional failure-ceiling (``enable_failure_ceiling``) and MTTF
+    governor (``enable_mttf_governor``) safeguards.
     """
 
     dt_min: float
@@ -112,6 +116,7 @@ class AdaptiveDT:
     _steps_at_ceiling: int = 0
 
     def __post_init__(self) -> None:
+        """Clamp the initial step size and initialize optional failure-ceiling state."""
         self._dt = max(self.dt_min, min(self.dt_initial, self.dt_max))
         self._dt_prev = self._dt
         self._base_growth_factor = self.growth_factor
@@ -122,7 +127,7 @@ class AdaptiveDT:
 
     @property
     def dt(self) -> float:
-        """Return current time step."""
+        """Current adaptive time step size [s]."""
         return self._dt
 
     def register_failure(self, failed_dt: float, cut_factor: float | None = None) -> float:
@@ -290,13 +295,24 @@ def build_native_1d_transport_stencil(
     return_flux_meta: bool = False,
     F_faces: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, dict[str, Any]]:
-    """Constructs the exact 1D tridiagonal finite-volume transport stencil in pure NumPy.
+    """Construct the exact 1D tridiagonal finite-volume transport stencil in pure NumPy.
+
+    When ``D_irr`` is provided, ``b_transport`` also includes bio-irrigation
+    source terms in addition to boundary flux contributions.
 
     Returns
     -------
-        ab: shape (3, N) banded matrix (row 0: upper, row 1: diag, row 2: lower)
-        b_transport: shape (N,) boundary flux vector
+    tuple
+        ``(ab, b_transport)`` when ``return_flux_meta=False``, or
+        ``(ab, b_transport, flux_meta)`` when ``return_flux_meta=True``, where:
 
+        - ``ab``: shape ``(3, N)`` banded matrix (row 0: upper, row 1: diag, row 2: lower).
+        - ``b_transport``: shape ``(N,)`` boundary flux and bio-irrigation RHS vector.
+        - ``flux_meta``: ``dict[str, Any]`` containing boundary and bio-irrigation
+          flux metadata keys (``top_type``, ``top_val``, ``top_diag``, ``a_in_diag``,
+          ``a_in_rhs``, ``b_top_rhs``, ``bot_type``, ``bot_val``, ``bot_diag``,
+          ``a_out_diag``, ``a_out_rhs``, ``b_bot_rhs``, ``irr_phi_dx``,
+          ``irr_f_dis``, ``irr_f0``).
     """
     N = len(z)
     bc_type = bc_props.get("type", "Dirichlet")
@@ -837,6 +853,7 @@ class GovernorStats:
         limiting_species: str | None = None,
         isotope_capped: bool = False,
     ) -> None:
+        """Record sweep statistics for an accepted time step."""
         self.total_steps += 1
         self.total_sweeps += sweeps
 
@@ -858,6 +875,7 @@ class GovernorStats:
             self.multi_sweep_sweeps += sweeps
 
     def record_rejection(self, sweeps: int, reason: str = "failed") -> None:
+        """Record sweep count and truncated reason for a rejected time step."""
         self.total_sweeps += sweeps
         self.rejected_sweeps += sweeps
         short_reason = reason.split("\n")[0][:60]
@@ -866,6 +884,7 @@ class GovernorStats:
         )
 
     def format_summary(self) -> str:
+        """Format a human-readable summary of accumulated sweep and governor counts."""
         tot = max(self.total_sweeps, 1)
         lines = [
             f"Governor & Sweep Summary (Total Sweeps: {self.total_sweeps}, Steps: {self.total_steps}):"
@@ -918,6 +937,7 @@ class MonolithicNewtonSystem:
         D_mol: Any | None = None,
         z: np.ndarray | None = None,
     ):
+        """Initialize the monolithic block-tridiagonal system state and transport operators."""
         self.species_struct = species_struct
         self.species_names = [s["name"] for s in species_struct]
         self.num_species = len(self.species_names)
@@ -1553,7 +1573,7 @@ class MonolithicNewtonSystem:
         evaluate_acid_base_speciation(c_eval, mp_eval)
 
     def load_state(self) -> None:
-        """Loads current concentration state into u_curr and u_old."""
+        """Load current concentration state into u_curr and u_old."""
         for s_idx, s_obj in enumerate(self.species_struct):
             var = s_obj["var"]
             self.u_curr[:, s_idx] = np.asarray(var.value)
@@ -1569,7 +1589,7 @@ class MonolithicNewtonSystem:
                 self.scale_vec[s_idx] = max_c
 
     def sync_to_variables(self, u_target: np.ndarray) -> None:
-        """Updates CellVariables in-place with u_target."""
+        """Update CellVariables in-place with u_target."""
         for s_idx, s_obj in enumerate(self.species_struct):
             s_obj["var"].setValue(u_target[:, s_idx])
 
@@ -1741,7 +1761,7 @@ class MonolithicNewtonSystem:
         return flux
 
     def evaluate_transport_operator(self, u: np.ndarray) -> np.ndarray:
-        """Computes T * u for all species: A * u_{i-1} + B_trans * u_i + C * u_{i+1}."""
+        """Compute T * u for all species: A * u_{i-1} + B_trans * u_i + C * u_{i+1}."""
         N, S = u.shape
         Tu = self.B_trans * u
         if N > 1:
@@ -1768,7 +1788,7 @@ def _apply_server_updates(
     bulk_updates: dict[tuple[str, str], tuple[float, float]] = {}
     delta_updates: dict[tuple[str, str, str], float] = {}
 
-    for spec, val in zip(input_specs, parsed_values):
+    for spec, val in zip(input_specs, parsed_values, strict=False):
         if spec.kind == "param":
             if spec.param == "w":
                 w_new = float(val)
@@ -1887,11 +1907,52 @@ def run_non_steady_state_solver_monolithic(
     z: np.ndarray,
     plot_queue: Any | None = None,
 ) -> tuple[int, float]:
-    """Solves the non-steady state ADR reactive transport system using a Monolithic
-    Block Newton-Raphson backend with LAPACK banded LU (``dgbsv``).
+    """Solve the non-steady-state ADR system with a Monolithic Block Newton-Raphson solver.
+
+    Uses LAPACK banded LU factorization (``dgbsv``) fed by a Numba-accelerated
+    band packer. Supports ``prescribed`` and ``age_coupled`` compaction with
+    dynamic ``w(t)`` / ``phi(z, t)``, dynamic mixed-phase transport,
+    species-resolved differential diffusion, optional Unix-socket lock-step
+    ``server_mode`` (with rollback on solver failure), and a ``dt``-independent
+    spatial-L2 steady-state convergence check in ``(mol/m^3)/yr``.
+
+    Parameters
+    ----------
+    mp : Any
+        Master model parameter container. Mutated in place with
+        ``mp.current_time``, ``mp.steady_state_reached``, and (when active)
+        ``mp.sediment_age``.
+    c : Any
+        Concentration variable container updated in place.
+    species_list_full : list of str
+        All model species names (including diagnostic/speciated species).
+    species_list_partial : list of str
+        Active transport PDE species names solved in the monolithic block system.
+    k : Any
+        Reaction rate constants container.
+    diagenetic_reactions : callable
+        Compiled reaction rate evaluation function.
+    equilibrium_reactions : callable
+        Equilibrium reaction callback evaluated between/after steps.
+    mesh : Any
+        1D finite-volume mesh object.
+    D_mol : Any
+        Molecular diffusion coefficient container [m^2/s].
+    bc_map : dict[str, Any]
+        Per-species boundary condition definitions.
+    z : numpy.ndarray
+        Cell-center depth coordinates [m].
+    plot_queue : Any or None, optional
+        Optional queue for streaming live plot or video frames.
+
+    Returns
+    -------
+    tuple[int, float]
+        ``(step, 0.0)`` where ``step`` is the number of completed time steps
+        (the second element is retained as ``0.0`` for compatibility).
     """
     log_file = (
-        open("solver_debug.log", "w", buffering=1)
+        open("solver_debug.log", "w", buffering=1)  # noqa: SIM115
         if getattr(mp, "verbose", False)
         else None
     )
@@ -1973,7 +2034,7 @@ def run_non_steady_state_solver_monolithic(
         print("Monolithic solver: Finite-difference chemical Jacobian enabled.")
 
     def _eval_rates(u_eval: np.ndarray, dt_step: float) -> dict[str, np.ndarray]:
-        """Evaluates bulk reaction rates for a given concentration state."""
+        """Evaluate bulk reaction rates for a given concentration state."""
         for s_idx, s_name in enumerate(mono_system.species_names):
             c_numpy[s_name].value[:] = u_eval[:, s_idx]
         if (
@@ -2177,7 +2238,7 @@ def run_non_steady_state_solver_monolithic(
                         else:
                             mono_system.J_chem.fill(0.0)
                             eps_rel = 1e-7
-                            for m_idx, m_name in enumerate(mono_system.species_names):
+                            for m_idx, _m_name in enumerate(mono_system.species_names):
                                 cm = u_curr[:, m_idx]
                                 delta_m = eps_rel * np.maximum(np.abs(cm), 1e-6)
 
@@ -2382,7 +2443,7 @@ def run_non_steady_state_solver_monolithic(
                 dt_used = current_dt
 
             if r_specs:
-                for r_i, (rspec, r_s_idx) in enumerate(zip(r_specs, r_indices)):
+                for r_i, (rspec, r_s_idx) in enumerate(zip(r_specs, r_indices, strict=True)):
                     if rspec.kind == "top_flux":
                         flux_accum[r_i] += (
                             mono_system.compute_boundary_flux(
@@ -2400,10 +2461,8 @@ def run_non_steady_state_solver_monolithic(
 
             # Optional post-step instantaneous reactions
             if hasattr(mp, "instantenous_reactions") and mp.instantenous_reactions:
-                try:
+                with contextlib.suppress(Exception):
                     equilibrium_reactions(mp, c, k, None, rates_base, dt_used)
-                except Exception:
-                    pass
 
             # Adapt dt based on Newton iterations
             if was_clamped and not had_cutback:
@@ -2451,28 +2510,31 @@ def run_non_steady_state_solver_monolithic(
                     break
 
             # Live plotting / Video frame dispatch
-            if plot_queue is not None and video_dt_sec is not None:
-                if (total_time - last_video_time) >= video_dt_sec or step == 1 or total_time >= t_target:
-                    last_video_time = total_time
-                    title_str = f"Time: {get_time_units(total_time):.2f~P}"
-                    write_to_queue_async(
-                        plot_queue,
-                        mp,
-                        c,
-                        getattr(mp, "k", k),
-                        species_list_full,
-                        z,
-                        D_mol,
-                        diagenetic_reactions,
-                        equilibrium_reactions,
-                        current_dt,
-                        title_str,
-                    )
+            if (
+                plot_queue is not None
+                and video_dt_sec is not None
+                and ((total_time - last_video_time) >= video_dt_sec or step == 1 or total_time >= t_target)
+            ):
+                last_video_time = total_time
+                title_str = f"Time: {get_time_units(total_time):.2f~P}"
+                write_to_queue_async(
+                    plot_queue,
+                    mp,
+                    c,
+                    getattr(mp, "k", k),
+                    species_list_full,
+                    z,
+                    D_mol,
+                    diagenetic_reactions,
+                    equilibrium_reactions,
+                    current_dt,
+                    title_str,
+                )
 
         dt_achieved = total_time - t_start
         return_vals: list[float] = []
         if r_specs:
-            for r_i, (rspec, r_s_idx) in enumerate(zip(r_specs, r_indices)):
+            for r_i, (rspec, r_s_idx) in enumerate(zip(r_specs, r_indices, strict=True)):
                 if rspec.kind in ("top_flux", "bottom_flux"):
                     if dt_achieved > 0.0:
                         return_vals.append(float(flux_accum[r_i] / dt_achieved))

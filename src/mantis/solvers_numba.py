@@ -1,23 +1,23 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Numba-accelerated numerical kernels for direct assembled reactive transport solvers."""
+
+from __future__ import annotations
 
 import ctypes
 import importlib
@@ -250,13 +250,15 @@ def compute_fractional_trust_region_alpha(
     atol_vec: np.ndarray,
     max_fractional_step: float = 0.5,
 ) -> float:
-    """Compute a fractional step limit alpha in (0, 1] to prevent excessive state changes.
+    """Compute a fractional step limit alpha in [1e-4, 1.0] to prevent excessive state changes.
 
     Limits relative state changes in a single Newton iteration:
-      - Depletion (delta_u < 0): bounded by max_fractional_step * (max(u, 0) + atol)
+      - Depletion (delta_u < 0): bounded by ``max_fractional_step * (max(u, 0) + atol)``
       - Growth (delta_u > 0):
-          * if established (u >= atol): bounded by max_fractional_step * (u + atol)
-          * if empty cell (u < atol): bounded by max_fractional_step * scale_vec
+          * if established (u >= atol): bounded by ``max_fractional_step * (u + atol)``
+          * if empty cell (u < atol): bounded by ``max_fractional_step * max(u, scale_vec)``
+
+    The resulting step factor is clamped below at ``1e-4``.
     """
     N, S = u_curr.shape
     alpha = 1.0

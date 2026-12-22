@@ -1,22 +1,25 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
+"""Real-time plotting and bounded asynchronous video frame queue utilities."""
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
 from __future__ import annotations
 
+import contextlib
 import multiprocessing as mp
 import queue
 import signal
@@ -35,6 +38,7 @@ if TYPE_CHECKING:
 
 def parse_time_to_seconds(val: Any) -> float | None:
     """Parse a time expression into seconds (float).
+
     Supports Pint Quantity, string expressions (e.g. '1 year', '10 days'),
     numeric seconds (int, float), or None.
     """
@@ -70,10 +74,13 @@ def parse_time_to_seconds(val: Any) -> float | None:
 
 
 class BoundedVideoQueue:
-    """A process-safe bounded queue with backpressure for video encoding.
-    Capacity defaults to maxsize=20.
-    When full (count >= maxsize), put() blocks until count <= resume_threshold
-    (defaults to 10, i.e. half empty).
+    """Process-safe bounded queue with backpressure for video encoding.
+
+    Capacity defaults to ``maxsize=20``. When full (``count >= maxsize``),
+    :meth:`put` blocks in a condition wait (waking at least every 0.2 s) and
+    resumes as soon as occupancy drops below ``maxsize``. Consumers call
+    ``notify_all()`` proactively once occupancy drops to ``<= resume_threshold``
+    (defaults to 10).
     """
 
     def __init__(
@@ -94,9 +101,13 @@ class BoundedVideoQueue:
         self._stop_event = ctx.Event()
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> bool:
-        """Puts an item into the queue. If queue is full (>= maxsize), blocks
-        until occupancy drops to <= resume_threshold.
-        Sentinel item None bypasses occupancy check so shutdown never deadlocks.
+        """Put an item into the queue with bounded backpressure.
+
+        When the queue is full (``count >= maxsize``), blocks using a condition
+        wait (polling every 0.2 s) and enqueues as soon as occupancy drops below
+        ``maxsize`` (or immediately when notified at ``<= resume_threshold``).
+        Sentinel item ``None`` bypasses the occupancy check so shutdown never
+        deadlocks.
         """
         if item is None:
             self._queue.put(None)
@@ -125,11 +136,13 @@ class BoundedVideoQueue:
             return True
 
     def put_nowait(self, item: Any) -> bool:
+        """Put an item into the queue without blocking."""
         return self.put(item, block=False)
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
-        """Gets an item from the queue and decrements occupancy.
-        If occupancy drops <= resume_threshold, wakes up waiting producers.
+        """Get an item from the queue and decrement occupancy.
+
+        If occupancy drops to ``<= resume_threshold``, wakes waiting producers.
         """
         item = self._queue.get(block=block, timeout=timeout)
         if item is not None:
@@ -140,17 +153,21 @@ class BoundedVideoQueue:
         return item
 
     def get_nowait(self) -> Any:
+        """Get an item from the queue without blocking."""
         return self.get(block=False)
 
     def qsize(self) -> int:
+        """Return the approximate number of queued items."""
         with self._lock:
             return self._count.value
 
     def empty(self) -> bool:
+        """Return ``True`` if the queue contains no items."""
         with self._lock:
             return self._count.value == 0
 
     def full(self) -> bool:
+        """Return ``True`` if occupancy is at or above ``maxsize``."""
         with self._lock:
             return self._count.value >= self.maxsize
 
@@ -161,12 +178,12 @@ class BoundedVideoQueue:
             self._cond.notify_all()
 
     def cancel_join_thread(self) -> None:
-        try:
+        """Cancel joining the underlying queue's background feeder thread."""
+        with contextlib.suppress(Exception):
             self._queue.cancel_join_thread()
-        except Exception:
-            pass
 
     def close(self) -> None:
+        """Stop waiting producers and close the underlying queue."""
         self.stop()
         try:
             self._queue.cancel_join_thread()
@@ -176,7 +193,12 @@ class BoundedVideoQueue:
 
 
 class LivePlotter:
-    """Manages a background process for real-time plotting via a bounded Queue."""
+    """Manage real-time plotting or parallel video rendering in background processes.
+
+    When ``video_path`` is provided with ``gui=False``, delegates frame
+    rendering and encoding to :class:`~mantis.parallel_video.ParallelVideoManager`;
+    otherwise spawns a single background plotting process fed by a bounded queue.
+    """
 
     def __init__(
         self,
@@ -238,6 +260,7 @@ class LivePlotter:
 
     @property
     def queue(self) -> Any:
+        """Queue used by the solver to submit plot or video frame snapshots."""
         if self._backend is not None:
             return self._backend.queue
         return self._queue
@@ -284,10 +307,10 @@ class LivePlotter:
 
         if self._process and self._process.is_alive():
             if self._queue is not None:
-                try:
+                import contextlib
+
+                with contextlib.suppress(Exception):
                     self._queue.put(None, timeout=2)  # Sentinel for exit
-                except Exception:
-                    pass
             self._process.join(timeout=15)
             if self._process.is_alive():
                 self._process.terminate()
@@ -301,7 +324,7 @@ class LivePlotter:
                 pass
 
     def _run_plot_loop(self) -> None:
-        """Internal loop running in the background process."""
+        """Run the event loop inside the background plotting process."""
         import os
 
         # Cache parent PID so we can detect if parent process dies
@@ -360,7 +383,7 @@ class LivePlotter:
         try:
 
             def process_data_item(data_item) -> bool:
-                """Processes a single data item. Returns True if we should stop."""
+                """Process a single data item and return True if the loop should stop."""
                 nonlocal fig, ax_objects, last_df, plt_desc, writer, last_title
                 if data_item is None:
                     print("[LivePlotter] Termination signal received.")
@@ -501,8 +524,7 @@ def capture_state(
     equilibrium_reactions: Any,
     current_dt: float,
 ) -> dict[str, np.ndarray]:
-    """Capture the current state of the model as a dictionary of numpy arrays.
-    """
+    """Capture the current state of the model as a dictionary of numpy arrays."""
     from . import diff_lib
 
     # 1. Capture current rates in the main thread (thread-safe snap)
@@ -544,7 +566,7 @@ def capture_state(
             data[f"f_{species_name}"] = np.zeros(len(z))
 
     # Capture process-specific rates dynamically
-    for key in f_final.keys():
+    for key in f_final:
         if key not in all_species:
             res_tuple = getattr(f_final, key)
             if res_tuple is not None and hasattr(res_tuple, "__len__") and len(res_tuple) > 2:
@@ -626,7 +648,9 @@ def capture_state(
     # 4. Carbonate system speciation diagnostics
     if hasattr(c, "TA") and hasattr(c, "DIC"):
         diff_lib.compute_carbonate_speciation(c, mp_params)
-        _gv = lambda x: x.value if hasattr(x, "value") else x
+
+        def _gv(x: Any) -> Any:
+            return x.value if hasattr(x, "value") else x
         data["pH"] = _gv(c.pH)
         data["c_CO3"] = _gv(c.CO3)
         data["c_HCO3"] = _gv(c.HCO3)
@@ -665,18 +689,19 @@ def write_to_queue_async(
     current_dt: float,
     title: str,
 ) -> None:
-    """Simultaneously snaps model state and sends it to the plot_queue.
-    If plot_queue is a BoundedVideoQueue and full, this blocks until the queue
-    drains to <= resume_threshold.
+    """Capture model state and enqueue a frame snapshot onto ``plot_queue``.
+
+    If ``plot_queue`` is a :class:`BoundedVideoQueue` and full, ``put()`` waits
+    (polling at most every 0.2 s) until occupancy drops below ``maxsize`` (or is
+    notified at ``<= resume_threshold``). Exceptions raised by ``plot_queue.put``
+    are suppressed.
     """
     data = capture_state(
         mp_params, c, k, species_list, z, D_mol, diagenetic_reactions, equilibrium_reactions, current_dt
     )
 
-    try:
+    with contextlib.suppress(Exception):
         plot_queue.put((data, title))
-    except Exception:
-        pass
 
 
 def save_final_pdf(
@@ -690,8 +715,7 @@ def save_final_pdf(
     equilibrium_reactions: Any,
     outfile: str | None = None,
 ) -> str | None:
-    """Produce a static final PDF plot of the model state.
-    """
+    """Produce a static final PDF plot of the model state."""
     import mantis.plot_data_new as plot_data_new
 
     if outfile is None:

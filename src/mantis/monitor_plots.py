@@ -1,21 +1,23 @@
 #!/usr/bin/env python3
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
+"""File-system watcher that regenerates plots when CSV or layout files change."""
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
 import argparse
 import pathlib as pl
 import time
@@ -29,11 +31,12 @@ import mantis.plot_data_new as plot_data_new
 
 
 class PlotUpdateHandler(FileSystemEventHandler):
-    """Handles file system events for the results CSV."""
+    """Handle file system events for the results CSV and layout files."""
 
     def __init__(
         self, csv_file, layout_file, display_length, measured_data, output_plot=None
     ):
+        """Initialize the handler with target files and plotting options."""
         super().__init__()
         self.csv_file = csv_file
         self.layout_file = layout_file
@@ -44,12 +47,15 @@ class PlotUpdateHandler(FileSystemEventHandler):
         self.debounce_seconds = 1.0
 
     def on_modified(self, event):
+        """Handle file modification events for the CSV or layout file."""
         self._handle_event(event)
 
     def on_created(self, event):
+        """Handle file creation events for the CSV or layout file."""
         self._handle_event(event)
 
     def on_moved(self, event):
+        """Handle file move/rename events for the CSV or layout file."""
         self._handle_event(event)
 
     def _handle_event(self, event):
@@ -65,8 +71,7 @@ class PlotUpdateHandler(FileSystemEventHandler):
         # For MoveEvent, we also check dest_path
         dest_path = pl.Path(event.dest_path).resolve() if hasattr(event, 'dest_path') else None
 
-        is_match = (src_path == target_csv or src_path == target_layout or 
-                    (dest_path and (dest_path == target_csv or dest_path == target_layout)))
+        is_match = (src_path in (target_csv, target_layout) or dest_path and (dest_path in (target_csv, target_layout)))
 
         if is_match:
             current_time = time.time()
@@ -80,6 +85,7 @@ class PlotUpdateHandler(FileSystemEventHandler):
                 pass
 
     def trigger_plot(self):
+        """Reload the CSV and layout file and regenerate the output plot."""
         print("[Monitor] Change detected. Updating plots...")
         try:
             # Short sleep to ensure the file is fully written/closed by the simulation
@@ -114,6 +120,7 @@ class PlotUpdateHandler(FileSystemEventHandler):
 
 
 def main():
+    """Run the CLI file monitor to update plots automatically on changes."""
     import sys
 
     parser = argparse.ArgumentParser(

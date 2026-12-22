@@ -1,54 +1,53 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
+"""Utility library for the MANTIS reactive-transport modeling package.
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
+This module provides core containers, physical transport utilities, isotope
+helpers, mesh constructors, diagnostics, and unit conversion routines:
 
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
-
-"""Utility library for the mantis package.
-
-This package provides a small collection of functions and a lightweight container class
-used throughout the Pyrite Burial model.
-
-The module contains:
-
-    - :class:=data_container= – a simple container that can be initialised from a
-      space‑separated string of attribute names with optional default values, or from a
+    - :class:`data_container` -- lightweight container initialized from a
+      space-separated string of attribute names (with optional defaults) or a
       dictionary mapping attribute names to values.
 
-    - :func:=diff_coeff= – computes the diffusion coefficient (m² s⁻¹) for a given
-      temperature (°C), porosity (percent) and the linear parameters /m0/ and /m1/ from
-      Boudreau (1996).
+    - :func:`diff_coeff` -- computes sediment molecular diffusion coefficients
+      (m^2 s^-1) from temperature (deg C), porosity fraction ``phi`` in (0, 1),
+      and optional salinity/pressure using Boudreau (1997, Table 4.6) with
+      Stokes-Einstein viscosity scaling.
 
-    - :func:=get_delta= – calculates the isotopic delta value (‰) from the total
-      concentration of an isotope pair and a reference ratio.
+    - :func:`get_delta` -- calculates isotopic delta values (mUr) from total
+      concentration ``c``, light-isotope concentration ``li``, and standard
+      reference ratio ``r``.
 
-    - :func:=get_l_mass= – derives the concentration of the light isotope from a
-      measured total concentration, a delta value and the reference ratio.
+    - :func:`get_l_mass` -- derives the concentration of the light isotope from
+      total concentration, delta value (mUr), and reference ratio.
 
-    - :func:=get_flux= – calculates the vertical flux of a species at the lower boundary
-      (default) or at a specified depth.
+    - :func:`get_flux` -- calculates vertical 1D species flux at the lower
+      boundary (default) or at a specified depth, including compaction,
+      mixed-phase partitioning, and species-resolved differential diffusion.
 
-    - :func:=relax_solution= – blends a current solution vector with a previous one,
-      limiting the change to a specified fraction and enforcing non‑negative values.
-
-These helpers are primarily intended for modelling isotope diffusion and fractionation
-processes in geological simulations.
+    - :func:`relax_solution` -- blends a current solution vector with a previous
+      one by a specified fraction and clamps negative values to zero.
 """
 
+from __future__ import annotations
+
 import ast
+import contextlib
 import re
 from collections import deque
 from collections.abc import Sequence
@@ -79,23 +78,26 @@ class data_container(dict):
             self.update(names)
 
     def __getattr__(self, key):
+        """Return dictionary entry ``key`` as an attribute."""
         try:
             return self[key]
-        except KeyError:
+        except KeyError as err:
             raise AttributeError(
                 f"'{self.__class__.__name__}' object has no attribute '{key}'"
-            )
+            ) from err
 
     def __setattr__(self, key, value):
+        """Store attribute ``key`` in the underlying dictionary."""
         self[key] = value
 
     def __delattr__(self, key):
+        """Delete attribute ``key`` from the underlying dictionary."""
         try:
             del self[key]
-        except KeyError:
+        except KeyError as err:
             raise AttributeError(
                 f"'{self.__class__.__name__}' object has no attribute '{key}'"
-            )
+            ) from err
 
 
 class FaceSelector:
@@ -145,62 +147,79 @@ class ArrayProxy:
         self.value = np.asarray(val, dtype=np.float64)
 
     def __getattr__(self, name):
+        """Delegate attribute lookup to the underlying NumPy array."""
         return getattr(self.value, name)
 
     def __add__(self, other):
+        """Add ``other`` element-wise and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(self.value + val)
 
     def __radd__(self, other):
+        """Right-add ``other`` element-wise and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(val + self.value)
 
     def __sub__(self, other):
+        """Subtract ``other`` element-wise and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(self.value - val)
 
     def __rsub__(self, other):
+        """Right-subtract ``self`` from ``other`` and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(val - self.value)
 
     def __mul__(self, other):
+        """Multiply by ``other`` element-wise and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(self.value * val)
 
     def __rmul__(self, other):
+        """Right-multiply by ``other`` element-wise and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(val * self.value)
 
     def __truediv__(self, other):
+        """Divide by ``other`` element-wise and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(self.value / val)
 
     def __rtruediv__(self, other):
+        """Right-divide ``other`` by ``self`` and return an :class:`ArrayProxy`."""
         val = other.value if hasattr(other, "value") else other
         return ArrayProxy(val / self.value)
 
     def __pow__(self, power):
+        """Raise array values to ``power`` and return an :class:`ArrayProxy`."""
         return ArrayProxy(self.value**power)
 
     def __neg__(self):
+        """Negate array values and return an :class:`ArrayProxy`."""
         return ArrayProxy(-self.value)
 
     def __pos__(self):
+        """Return ``self`` unchanged."""
         return self
 
     def __abs__(self):
+        """Return element-wise absolute values as an :class:`ArrayProxy`."""
         return ArrayProxy(abs(self.value))
 
     def __array__(self, dtype=None):
+        """Return the underlying data as a NumPy array."""
         return np.asarray(self.value, dtype=dtype)
 
     def __getitem__(self, idx):
+        """Index into the underlying NumPy array."""
         return self.value[idx]
 
     def __setitem__(self, idx, val):
+        """Assign values at ``idx`` in the underlying NumPy array."""
         self.value[idx] = val
 
     def __len__(self):
+        """Return the number of elements in the underlying array."""
         return len(self.value)
 
 
@@ -208,6 +227,7 @@ class FaceValueProxy(ArrayProxy):
     """Array proxy for face-centered fields supporting FaceSelector indexing."""
 
     def __getitem__(self, idx):
+        """Index into face values, unwrapping ``FaceSelector`` masks."""
         if hasattr(idx, "value"):
             idx = idx.value
         return super().__getitem__(idx)
@@ -232,6 +252,7 @@ class VariableArray(ArrayProxy):
         self.old = ArrayProxy(self.value.copy())
 
     def setValue(self, val, where=None):
+        """Set array entries globally or at indices/face masks specified by ``where``."""
         if where is not None:
             mask = where.value if hasattr(where, "value") else where
             if (
@@ -249,10 +270,12 @@ class VariableArray(ArrayProxy):
             self.value[:] = np.asarray(val)
 
     def updateOld(self):
+        """Copy current cell values into the ``old`` snapshot proxy."""
         self.old.value[:] = self.value
 
     @property
     def faceValue(self):
+        """Linearly interpolated cell-face values as a :class:`FaceValueProxy`."""
         if len(self.value) == 0:
             return FaceValueProxy(self.value)
         faces = np.empty(len(self.value) + 1, dtype=np.float64)
@@ -263,9 +286,11 @@ class VariableArray(ArrayProxy):
 
     @property
     def faceGrad(self):
+        """Compatibility property returning ``self``."""
         return self
 
     def constrain(self, *args, **kwargs):
+        """No-op compatibility method for FiPy-style boundary constraints."""
         pass
 
 
@@ -388,16 +413,27 @@ def boudreau_o2(T, phi, S=DEFAULT_SALINITY, P=DEFAULT_PRESSURE_BAR):
 
 
 def get_delta(c, li, r, threshold: float | np.ndarray | None = 1e-6):
-    """Calculate the delta from the mass of light and heavy isotope.
+    """Calculate isotopic delta (mUr) from total concentration, light isotope, and reference ratio.
 
-    :param c: total mass/concentration
-    :param li: light isotope mass/concentration
-    :param r: reference ratio
-    :param threshold: concentration threshold below which delta is undefined (NaN).
-                      Can be a float or array matching c/li. Defaults to 1e-6.
+    The heavy isotope concentration is derived as ``max(c, li) - li``. Output
+    values are clipped to ``[-1000.0, 1000.0]`` mUr.
 
-    :return : delta
+    Parameters
+    ----------
+    c : float or array-like
+        Total mass or concentration.
+    li : float or array-like
+        Light isotope mass or concentration.
+    r : float
+        Standard reference ratio (heavy / light).
+    threshold : float, array-like, or None, default=1e-6
+        Concentration threshold on ``li`` below which delta is set to ``NaN``.
+        If ``None``, defaults to ``1e-6``.
 
+    Returns
+    -------
+    float or numpy.ndarray
+        Delta value in mUr, clipped to ``[-1000.0, 1000.0]``.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         # 1. Numerical Safeguards
@@ -422,13 +458,27 @@ def get_delta(c, li, r, threshold: float | np.ndarray | None = 1e-6):
 def get_delta_from_concentration(
     c, li, r, threshold: float | np.ndarray | None = 1e-6
 ):
-    """Calculate the delta from the mass of light and heavy isotope.
+    """Calculate isotopic delta (mUr) from total concentration, light isotope, and reference ratio.
 
-    :param c: total mass/concentration
-    :param li: light isotope mass/concentration
-    :param r: reference ratio
-    :param threshold: concentration threshold below which delta is undefined (NaN).
-                      Can be a float or array matching c/li. Defaults to 1e-6.
+    The heavy isotope concentration is derived as ``max(c, li) - li``. Output
+    values are clipped to ``[-1000.0, 1000.0]`` mUr.
+
+    Parameters
+    ----------
+    c : float or array-like
+        Total mass or concentration.
+    li : float or array-like
+        Light isotope mass or concentration.
+    r : float
+        Standard reference ratio (heavy / light).
+    threshold : float, array-like, or None, default=1e-6
+        Concentration threshold on ``li`` below which delta is set to ``NaN``.
+        If ``None``, defaults to ``1e-6``.
+
+    Returns
+    -------
+    float or numpy.ndarray
+        Delta value in mUr, clipped to ``[-1000.0, 1000.0]``.
     """
     with np.errstate(divide="ignore", invalid="ignore"):
         li_safe = np.maximum(li, 1e-30)
@@ -447,8 +497,10 @@ def is_solid_species(species_name: str, mp: Any = None) -> bool:
 
     Checks (in priority order):
 
-    1. mp.bc_map: if species has 'type' in ('particulate', 'solid')
-    2. mp.species or mp.species_defs: if species dict has 'solid': True
+    1. ``mp.bc_map``: if species has ``'type'`` in ``('particulate', 'solid')``.
+    2. ``mp.species`` or ``mp.species_defs``: first checks ``'phase'``
+       (``'solid'``/``'particulate'`` -> ``True``, ``'liquid'``/``'dissolved'`` -> ``False``),
+       falling back to ``bool(meta['solid'])`` if ``'phase'`` is absent/unmatched.
     3. Standard diagenetic species conventions (FeS, FeS2, S0, Fe3, POC are solid).
     """
     if not species_name:
@@ -571,10 +623,7 @@ def get_l_mass(m, d, r):
 
 
 def relax_solution(curr_sol, last_sol, fraction):
-    """Blend two solution vectors.
-
-    In such away that they only chance by a given fraction
-    """
+    """Blend two solution vectors by ``fraction`` and clamp negative values to zero."""
     sol = last_sol * (1 - fraction) + curr_sol * fraction
     return sol * (sol >= 0)  # exclude negative solutions
 
@@ -588,11 +637,23 @@ def compute_compaction_face_fluxes(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Return ``(F_pw_faces, F_solid_faces, w_pw_cell, w_solid_cell)`` from fluid/solid continuity.
 
-    Integrates full transient continuity upward from the lower boundary ``z = L``:
+    When ``dphi_dt`` is provided, integrates full transient continuity upward
+    from the lower boundary ``z = L``:
+
     - ``F_solid[i-1/2] = F_solid[i+1/2] - dphi_dt[i] * dx[i]``
     - ``F_pw[i-1/2]    = F_pw[i+1/2]    + dphi_dt[i] * dx[i]``
+
     where ``F_pw`` and ``F_solid`` have shape ``(N + 1,)`` (faces ``0 .. N``).
-    When ``dphi_dt is None``, reduces to steady-state compaction continuity.
+    When ``dphi_dt is None`` and ``w_val`` is uniform, reduces to steady-state
+    compaction continuity. When ``dphi_dt is None`` and ``w_val`` is a
+    non-uniform cell-centered array, computes cell-wise fluxes
+    ``F_s = (1 - phi) * w`` and ``F_p = phi * (w - advection)`` and averages
+    them onto interior faces.
+
+    Raises
+    ------
+    ValueError
+        If ``dphi_dt`` is provided without cell widths ``dx``.
     """
     phi_raw = getattr(phi_val, "value", phi_val)
     phi_arr = np.asarray(phi_raw, dtype=np.float64)
@@ -660,12 +721,18 @@ def compute_compaction_velocities(
 ) -> tuple[float | np.ndarray, float | np.ndarray]:
     """Return ``(w_pw, w_solid)`` satisfying fluid and solid compaction continuity.
 
-    When porosity varies with depth, ``dphi_dt is None``, and burial velocity ``w_val``
-    is uniform, ``w_val`` is interpreted as the sedimentation rate ``w_0`` at the upper
-    boundary (``z = 0``, ``phi_top = phi[0]``):
-    - ``w_inf = w_0 * (1 - phi_top) / (1 - phi_inf)``
-    - ``w_solid(z) = w_0 * (1 - phi_top) / (1 - phi(z))``
-    - ``w_pw(z) = (phi_inf * w_inf - advection * phi_top) / phi(z)``
+    - When ``dphi_dt`` is not ``None``, delegates to
+      :func:`compute_compaction_face_fluxes` (requiring ``dx``) and returns
+      transient cell-averaged velocities.
+    - When ``dphi_dt is None``, porosity varies with depth, and ``w_val`` is
+      uniform, interprets ``w_val`` as the sedimentation rate ``w_0`` at the
+      upper boundary (``z = 0``, ``phi_top = phi[0]``):
+
+      - ``w_inf = w_0 * (1 - phi_top) / (1 - phi_inf)``
+      - ``w_solid(z) = w_0 * (1 - phi_top) / (1 - phi(z))``
+      - ``w_pw(z) = (phi_inf * w_inf - advection * phi_top) / phi(z)``
+    - Otherwise (uniform porosity or non-uniform ``w_val`` with
+      ``dphi_dt is None``), returns ``(w_val - float(advection), w_val)``.
     """
     if dphi_dt is not None:
         _, _, w_pw_cell, w_solid_cell = compute_compaction_face_fluxes(
@@ -699,18 +766,26 @@ def get_flux(
 ) -> float:
     """Calculate the 1D vertical flux of a chemical species at a given depth or lower boundary.
 
-    The total flux J(z) is defined following standard diagenetic transport theory
-    (positive downwards into the sediment column)::
+    For single-phase species, the total flux ``J(z)`` (positive downwards) is::
 
         J(z) = J_adv(z) + J_diff(z)
-             = eff_phi(z) * w(z) * C(z) - eff_phi(z) * D_eff(z) * (dC / dz)
+             = eff_phi(z) * w_eff(z) * C(z) - eff_phi(z) * D_eff(z) * (dC / dz)
 
-    where:
-    - eff_phi is porosity phi for dissolved/liquid species and (1 - phi) for particulate/solid species.
-    - w is the advection / sedimentation velocity at depth z (m/s).
-    - C is the species concentration (mol/m^3_phase: mol/m^3_porewater or mol/m^3_solid).
-    - D_eff is the effective diffusion/dispersion/biomixing coefficient (m^2/s).
-    - dC/dz is the vertical concentration gradient (mol/m^4).
+    where ``w_eff`` is obtained from :func:`compute_compaction_velocities`.
+
+    Special handling:
+
+    - **Mixed-phase species** (``phase == "mixed"``): uses the
+      partition-weighted velocity ``w_eff = f_dis * w_pw + (1 - f_dis) * w_solid``
+      and split diffusive flux
+      ``-eff_phi * (D_liq * d(f_dis * C)/dz + D_bio * d((1 - f_dis) * C)/dz)``.
+    - **Species-resolved diffusion**: when ``mp.species_resolved_diffusion`` is
+      ``True`` (default) and the species is registered by
+      :func:`build_species_resolved_flux_spec` (e.g., ``DIC``, ``TA``,
+      ``H2S_tot``, and their isotope companions), calls
+      :func:`evaluate_acid_base_speciation` (updating speciation state on
+      ``c``/``mp``) and sums sub-species diffusive fluxes
+      ``sum(alpha * eff_phi * D_eff_sub * dC_sub/dz)``.
 
     Parameters
     ----------
@@ -741,6 +816,13 @@ def get_flux(
     -------
     float
         Calculated flux (in internal mol/(m^2*s) or converted to specified units).
+
+    Raises
+    ------
+    ValueError
+        If the concentration profile for ``species`` cannot be found.
+    UnitParseError
+        If ``depth`` contains an invalid unit specification.
     """
     # 1. Unpack context from result if provided
     if result is not None:
@@ -1036,10 +1118,12 @@ def get_flux(
 
 
 def bioturbation_profile(z, D_max, cutoff_depth, threshold=1e-12):
-    """Calculate the necessary steepness.
+    """Compute a sigmoid bioturbation diffusivity profile truncated at ``cutoff_depth``.
 
-    To fit a mixing profile into 'cutoff_depth', ensuring D_max at surface and
-    'threshold' at cutoff.
+    Fits a dynamic steepness so the profile starts at ``D_max`` near the
+    surface, drops to ``threshold`` at ``cutoff_depth``, and is clamped to
+    ``0.0`` for ``z > cutoff_depth``. Returns ``np.zeros_like(z)`` if
+    ``cutoff_depth <= 0`` or ``D_max <= threshold``.
     """
     # 1. Safety Checks
     if cutoff_depth <= 0 or D_max <= threshold:
@@ -1259,9 +1343,14 @@ def make_grid(L, initial_spacing, max_spacing, r=1.05):
 
 
 def save_data(
-    mp, c, k, species_list, z, D_mol, diagenetic_reactions, equilibrium_reactions=None
+    mp, c, k, species_list, z, D_mol, diagenetic_reactions
 ):
-    """Save the model results to a CSV file (Synchronous).
+    """Save model results synchronously to a CSV file.
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, pathlib.Path]
+        ``(df, fqfn)`` containing the output dataframe and written CSV path.
     """
     c_numpy = data_container(
         {s: ArrayProxy(val.value if hasattr(val, "value") else val) for s, val in c.items()}
@@ -1275,7 +1364,7 @@ def save_data(
 
 
 def _save_data_to_disk(mp, c, k, species_list, z, D_mol, f_final):
-    """Internal helper to write data to disk."""
+    """Write simulation data to disk."""
     import pathlib as pl
 
     import pandas as pd
@@ -1285,7 +1374,7 @@ def _save_data_to_disk(mp, c, k, species_list, z, D_mol, f_final):
     data = {"z": z}
 
     def get_v(obj):
-        """Helper to extract value from FiPy variables or return as-is."""
+        """Extract value from FiPy-like variables or return as-is."""
         if hasattr(obj, "value"):
             return obj.value
         return obj
@@ -1307,7 +1396,7 @@ def _save_data_to_disk(mp, c, k, species_list, z, D_mol, f_final):
             data[f"f_{species_name}"] = np.zeros(len(z))
 
     # Export process-specific rates dynamically
-    for key in f_final.keys():
+    for key in f_final:
         if key not in all_species:
             res_tuple = getattr(f_final, key)
             if res_tuple is not None and hasattr(res_tuple, "__len__") and len(res_tuple) > 2:
@@ -1425,10 +1514,8 @@ def save_state(c, filename, mp=None):
     from pathlib import Path
 
     if mp is not None:
-        try:
+        with contextlib.suppress(Exception):
             update_all_species(c, mp)
-        except Exception:
-            pass
 
     path = Path(filename)
     if path.exists():
@@ -1446,10 +1533,19 @@ def save_state(c, filename, mp=None):
 
 
 def read_state(c, filename):
-    """Read concentration profiles (state) from a compressed numpy file and update c.
+    """Read concentration profiles (state) from a compressed numpy file and update ``c``.
 
-    :param c: data_container containing species as CellVariables
-    :param filename: Path to the NPZ file
+    Parameters
+    ----------
+    c : data_container
+        Container holding species variables.
+    filename : str or pathlib.Path
+        Path to the ``.npz`` state file.
+
+    Returns
+    -------
+    bool
+        ``True`` if the state file was loaded, ``False`` if it does not exist.
     """
     import pathlib as pl
 
@@ -1487,9 +1583,8 @@ def safe_ratio(
         Numerator array (any shape that broadcasts with ``den``).
     den : np.ndarray
         Denominator array. Zeros are handled gracefully.
-    fill : float or int, optional
-        Value to place where ``den == 0``.  The default is ``np.nan``.
-        Use ``0`` if you prefer a zero‑filled result.
+    fill : float or int
+        Required value to place where ``den == 0`` (e.g. ``np.nan`` or ``0``).
 
     Returns
     -------
@@ -1517,8 +1612,7 @@ def safe_ratio(
 
 
 def calculate_k_iron_reduction(Fe3, h2s):
-    """Calculates the rate constant k_FeOx-SII for an array of ratios.
-    Fe3+/H2S
+    """Calculate the rate constant k_FeOx-SII for an array of Fe3+/H2S ratios.
 
     Based on Equation 46 and 47 from Halevy et al. (2023).
     """
@@ -1542,8 +1636,9 @@ def calculate_k_iron_reduction(Fe3, h2s):
 
 
 def wt_percent_to_solid_conc(wp, mw, d, phi):
-    """Convert a weight‑percent (dry mass) of a solid component to its
-    concentration in bulk solution (mmol L⁻¹, i.e. mol m⁻³).
+    """Convert dry-mass weight percent of a solid component to bulk concentration.
+
+    Output units are mmol L⁻¹ (i.e. mol m⁻³).
 
     Parameters
     ----------
@@ -1590,30 +1685,27 @@ def wt_percent_to_solid_conc(wp, mw, d, phi):
 
 
 def solid_conc_to_umol_per_g(C_solid, d):
-    """Convert a concentration that is expressed per unit solid volume
-    (mmol L⁻¹ solid) to mol/dry weight.
+    """Convert solid-volume concentration (mmol L^-1 solid) to umol/g dry sediment.
 
     Parameters
     ----------
-    C_solid : float or array‑like
-        Concentration per unit solid volume (mmol L⁻¹ of solid).
-       umol/cm^3 or mol/m^3
+    C_solid : float or array-like
+        Concentration per unit solid volume (mmol L^-1 solid, i.e. umol/cm^3 or mol/m^3).
     d : float
-        Grain (particle) density of the pure solid (g cm⁻³).
-
+        Grain (particle) density of the pure solid (g cm^-3).
 
     Returns
     -------
     umol_gram : float or np.ndarray
-        umol/g *dry* sediment
-
+        Concentration in umol/g *dry* sediment.
     """
     return C_solid / d
 
 
 def solid_conc_to_wt_percent(C_solid, mw, d, phi):
-    """Convert a concentration that is expressed per unit solid volume
-    (mmol L⁻¹ solid) to a weight‑percent of the dry sediment matrix.
+    """Convert solid-volume concentration to dry-sediment weight percent.
+
+    Input units are mmol L⁻¹ solid.
 
     Parameters
     ----------
@@ -1680,9 +1772,9 @@ def solid_conc_to_wt_percent(C_solid, mw, d, phi):
 
 
 def liquid_conc_to_wt_percent(C_pw, mw, d, phi):
-    """Convert a dissolved‑species concentration expressed as
-    mmol L⁻¹ of pore‑water to a weight‑percentage of the dry sediment
-    (wt % dry‑mass).
+    """Convert dissolved porewater concentration to dry-sediment weight percent.
+
+    Converts mmol L⁻¹ porewater to wt % dry mass.
 
     Parameters
     ----------
@@ -1752,8 +1844,9 @@ def liquid_conc_to_wt_percent(C_pw, mw, d, phi):
 
 
 def solid_conc_to_wt_percent_old(C_bulk, mw, d, phi):
-    """Convert a bulk concentration (mmol L⁻¹ ≡ mol m⁻³) back to weight
-    percentage of the component in the dry solid matrix.
+    """Convert bulk concentration back to dry-solid weight percent.
+
+    Input units are mmol L⁻¹ (≡ mol m⁻³).
 
     Parameters
     ----------
@@ -1806,6 +1899,7 @@ def _get_executor():
 
 
 def check_peclet_numbers(mesh, mp, D_mol, species_list, bc_map):
+    """Compute cell Peclet numbers for dissolved species and warn where ``Pe > 2``."""
     # Get cell sizes (dx)
     # For a 1D mesh, mesh.dx is an array of cell lengths
     dx = mesh.dx
@@ -1879,11 +1973,20 @@ def check_reactant_coexistence(
         Minimum number of grid cells required to span the front for adequate spatial resolution (default 3).
     verbose : bool, optional
         Whether to print diagnostic messages and warnings (default True).
+    force_grid_report : bool, optional
+        If True, always invoke :func:`recommend_grid_setup` with ``force=True``
+        when ``results`` is non-empty (default False).
 
     Returns
     -------
     list of dict
         Diagnostic report for each active reaction front found.
+
+    Notes
+    -----
+    When ``(force_grid_report and results)`` or
+    ``(verbose and not warnings_found and results)``, prints grid coarsening
+    recommendations via :func:`recommend_grid_setup`.
 
     """
     # 1. Extract coordinates and cell widths
@@ -2195,12 +2298,17 @@ def recommend_grid_setup(
         Maximum grading factor between neighboring breakpoints.
     verbose : bool, default=True
         Whether to print the recommendation when savings exceed ``min_savings_fraction``.
+    force : bool, default=False
+        If True, bypasses the ``min_savings_fraction`` early-return guard and
+        returns (and prints if ``verbose``) the recommendation regardless of
+        savings.
 
     Returns
     -------
     dict or None
         Dictionary with keys ``grid_setup``, ``n_current``, ``n_recommended``, and
-        ``savings_fraction`` if savings exceed ``min_savings_fraction``, else ``None``.
+        ``savings_fraction`` if savings exceed ``min_savings_fraction`` or
+        ``force=True``, else ``None``.
     """
     if not front_results:
         return None
@@ -2323,10 +2431,10 @@ def recommend_grid_setup(
 
     if verbose:
         lines = [
-            f"\n[TIP: Grid Coarsening Opportunity]",
+            "\n[TIP: Grid Coarsening Opportunity]",
             f"  Current grid: {n_current} cells -> Recommended: {n_recommended} cells "
             f"({savings_fraction * 100:.1f}% fewer cells)",
-            f"  Suggested grid_setup = [",
+            "  Suggested grid_setup = [",
         ]
         for s in sections:
             lines.append(f"      [{s[0]:.6g}, {s[1]:.6g}, {s[2]:.6g}, {s[3]:.6g}],")
@@ -2353,8 +2461,7 @@ def save_data_async(
     current_dt,
     title=None,
 ) -> None:
-    """Schedule a background write of model results to CSV and return immediately.
-    """
+    """Schedule a background write of model results to CSV and return immediately."""
     # 1. Capture current rates in the main thread (FiPy objects aren't thread-safe)
     c_numpy = data_container(
         {s: ArrayProxy(val.value if hasattr(val, "value") else val) for s, val in c.items()}
@@ -2375,7 +2482,7 @@ def save_data_async(
 
     c_snap = data_container({s: snap(getattr(c, s)) for s in species_list})
     f_snap = data_container({
-        key: (None, None, snap(getattr(f_final, key)[2])) for key in f_final.keys()
+        key: (None, None, snap(getattr(f_final, key)[2])) for key in f_final
     })
     D_mol_snap = data_container({key: snap(val) for key, val in D_mol.items()})
 
@@ -2417,7 +2524,7 @@ def get_time_units(t):
     months = weeks * 4.5
     years = months * 12
     kyears = years * 1000
-    Myears = kyears * 1000
+    Myears = kyears * 1000  # noqa: F841
 
     if t < seconds:
         t = Q_(f"{t} seconds")
@@ -2630,14 +2737,18 @@ def make_grid_from_sections(
         knots_log_dz_arr = knots_log_dz_arr[uidx]
 
         if len(knots_z_arr) == 1:
-            log_interp = lambda z: np.full_like(z, knots_log_dz_arr[0])
+            def log_interp(z: np.ndarray) -> np.ndarray:
+                return np.full_like(z, knots_log_dz_arr[0])
         elif len(knots_z_arr) == 2:
-            log_interp = lambda z: knots_log_dz_arr[0] + (z - knots_z_arr[0]) / (
-                knots_z_arr[1] - knots_z_arr[0]
-            ) * (knots_log_dz_arr[1] - knots_log_dz_arr[0])
+            def log_interp(z: np.ndarray) -> np.ndarray:
+                return knots_log_dz_arr[0] + (z - knots_z_arr[0]) / (
+                    knots_z_arr[1] - knots_z_arr[0]
+                ) * (knots_log_dz_arr[1] - knots_log_dz_arr[0])
         else:
             pchip = PchipInterpolator(knots_z_arr, knots_log_dz_arr)
-            log_interp = lambda z: pchip(z)
+
+            def log_interp(z: np.ndarray) -> np.ndarray:
+                return pchip(z)
 
         all_faces = [cleaned[0][0]]
         for z0, z1, dz0, dz1 in cleaned:
@@ -2701,7 +2812,9 @@ def make_grid2(
 ):
     """Build a variable distance mesh.
 
-    The mesh will decrease from initial_spacing to reaction_zone_spacing, and then increases to max_spacing below the reaction zone.
+    The mesh transitions (refines or expands) from ``initial_spacing`` to
+    ``reaction_zone_spacing``, uses uniform spacing across ``reaction_zone``,
+    and then coarsens up to ``max_spacing`` below the reaction zone.
 
     Parameters
     ----------
@@ -2783,7 +2896,7 @@ def get_total_delta(
     index: int | None = -1,
     isotope_standart: str | float | None = None,
     **kwargs: Any,
-) -> float:
+) -> float | np.ndarray:
     """Calculate the total isotope delta (e.g. for buried species at boundary or whole column).
 
     Dynamically sums total element concentration and light isotope companion concentration
@@ -2803,12 +2916,15 @@ def get_total_delta(
         containing concentration variables (e.g. CellVariable, ArrayProxy, numpy array).
     mp : Any
         Model parameters object containing phi, species definitions, and isotope standards.
-    species : str, Sequence[str], or None, optional
+    species : str, Sequence[str], int, or None, optional
         Comma-separated string or sequence of species names to include in the summation
-        (e.g., "SO4, H2S_tot, FeS" or ["SO4", "H2S_tot", "FeS"]). Defaults to "SO4, H2S_tot, FeS".
-    isotope_standard : str or float, optional
-        Isotope standard identifier (e.g., "S", "VCDT") to look up in mp.isotope_standards / mp,
-        or direct numeric reference ratio (e.g., 0.044162589).
+        (e.g., ``"SO4, H2S_tot, FeS"`` or ``["SO4", "H2S_tot", "FeS"]``). Defaults to
+        ``"SO4, H2S_tot, FeS"``. Passing an integer treats it as ``index`` for backward
+        compatibility and resets ``species`` to the default list.
+    isotope_standard : str, float, or None, optional
+        Isotope standard identifier (e.g., ``"S"``, ``"VCDT"``) to look up in
+        ``mp.isotope_standards`` / ``mp``, or direct numeric reference ratio
+        (e.g., ``0.044162589``). If ``None``, defaults to ``"S"``.
     index : int or None, optional
         Spatial grid index at which to compute the total delta (default is -1 for burial
         at the lower boundary). If None, calculates across the entire spatial profile.
@@ -2820,7 +2936,19 @@ def get_total_delta(
     Returns
     -------
     float or np.ndarray
-        Calculated total delta value (permil / mUr).
+        Calculated total delta value in mUr.
+
+    Raises
+    ------
+    ValueError
+        If the isotope standard cannot be found, the species list is empty,
+        duplicate species are provided, or zero species are processed.
+    TypeError
+        If ``species`` has an unsupported type.
+    KeyError
+        If an explicitly specified (non-default) species is missing from ``c``,
+        does not contain the standard's element in its formula, has mismatched
+        isotopes, or lacks its isotope companion in ``c``.
 
     """
     # Backward compatibility: if an int or index-like object was passed as 3rd positional argument
@@ -3538,9 +3666,7 @@ def calculate_disproportionation_branch_coeffs(
 def partition_equilibrium_isotope(
     c_iso, frac_target, frac_other, alpha_eq, eps=1e-30
 ):
-    """Calculate the concentration of the isotope in a partitioned species
-    under equilibrium fractionation.
-    """
+    """Calculate isotope concentration in a partitioned species under equilibrium fractionation."""
     denom = frac_target + alpha_eq * frac_other + eps
     return c_iso * frac_target / denom
 
@@ -3548,6 +3674,7 @@ def partition_equilibrium_isotope(
 def partition_equilibrium_isotope_32(
     c_iso, frac_target, frac_other, alpha_eq, eps=1e-30
 ):
+    """Backward-compatibility wrapper delegating to :func:`partition_equilibrium_isotope`."""
     return partition_equilibrium_isotope(c_iso, frac_target, frac_other, alpha_eq, eps=eps)
 
 
@@ -3572,7 +3699,9 @@ def apply_reservoir_isotope_exchange(
         R_ex = b * (f_eq_iso - c_iso / c_bulk)
 
     treating the sink ``-(b / max(c_bulk, eps)) * fac`` implicitly in ``LHS``
-    and the source ``b * f_eq_iso * fac`` in ``RATES``.
+    and adding the **net** rate ``(source_rate - sink_coeff * c_iso_arr) * fac``
+    to ``RATES[iso_species]``. Both terms are gated on ``c_bulk > 1e-12``, and
+    ``exchange_flux`` is clamped below at ``0.0``.
     """
     if iso_species not in LHS or iso_species not in RATES:
         return
@@ -3628,8 +3757,9 @@ def resolve_mixed_isotope_alpha(
     speciation_defs: dict[str, Any] | None = None,
     species_defs: dict[str, Any] | None = None,
 ) -> float | None:
-    """Resolve equilibrium fractionation factor alpha (R_sorbed / R_dissolved)
-    for a mixed-phase isotope companion `sp_name` of `parent_name`.
+    """Resolve equilibrium fractionation factor alpha (R_sorbed / R_dissolved).
+
+    Applies to a mixed-phase isotope companion ``sp_name`` of ``parent_name``.
     """
     explicit = getattr(mp, f"{sp_name.lower()}_alpha", None) if mp is not None else None
     if explicit is not None:
@@ -3708,9 +3838,7 @@ def _expression_is_state_dependent(
         getattr(mp, "is_carbonate", False)
         or ("TA" in species_defs and "DIC" in species_defs)
     )
-    if is_carb and ("pH" in names or "Hplus" in names):
-        return True
-    return False
+    return bool(is_carb and ("pH" in names or "Hplus" in names))
 
 
 def get_mixed_dissolved_fraction_spec(
@@ -3772,9 +3900,10 @@ def get_mixed_dissolved_fraction_spec(
         is_dynamic = _expression_is_state_dependent(expr, species_defs, mp=mp)
         return expr, constants, is_dynamic
 
-    if sp_name == "Fe2_total" and mp is not None:
-        if getattr(mp, "enable_iron_speciation", False) or hasattr(mp, "beta_FeHS"):
-            return None, constants, True
+    if sp_name == "Fe2_total" and mp is not None and (
+        getattr(mp, "enable_iron_speciation", False) or hasattr(mp, "beta_FeHS")
+    ):
+        return None, constants, True
 
     return None, constants, False
 
@@ -4441,7 +4570,7 @@ def _populate_complexation_subspecies(
 
 
 def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
-    """Evaluate acid-base and complexation sub-species for non-carbonate models."""
+    """Evaluate acid-base and complexation sub-species (or carbonate speciation if active)."""
     if getattr(mp, "is_carbonate", False) and hasattr(c, "TA") and hasattr(c, "DIC"):
         compute_carbonate_speciation(c, mp)
         return
@@ -4484,7 +4613,7 @@ def evaluate_acid_base_speciation(c: Any, mp: Any) -> None:
 
 
 def compute_carbonate_speciation(c: Any, mp: Any) -> None:
-    """Calculates vectorized carbonate speciation, porewater [H+], [OH-], and pH across all cells.
+    """Calculate vectorized carbonate speciation, porewater [H+], [OH-], and pH across all cells.
 
     Solves the exact quadratic relationship when only carbonate alkalinity is active
     (without water self-ionization), or a vectorized 1D Newton-Raphson loop in
@@ -4999,7 +5128,7 @@ def build_species_resolved_flux_spec(
             sub_meta = species_defs.get(sub_name, {})
             iso_sub_name = None
             if isinstance(sub_meta, dict) and isinstance(sub_meta.get("isotopes"), dict):
-                for cand_iso, cand_ref in sub_meta["isotopes"].items():
+                for cand_iso, _cand_ref in sub_meta["isotopes"].items():
                     if cand_iso in species_defs and species_defs[cand_iso].get("isotope_standard") == iso_std:
                         iso_sub_name = cand_iso
                         break
@@ -5034,7 +5163,7 @@ def build_species_resolved_flux_spec(
 
 
 def update_all_species(c: Any, mp: Any) -> None:
-    """Updates dynamic equilibrium, diagnostic, and partition species across the grid.
+    """Update dynamic equilibrium, diagnostic, and partition species across the grid.
 
     Ensures that all species defined in species.py (including non-transported equilibrium
     and diagnostic species like Fe2_liq, HS, H2S, CO3, HCO3, Hplus) have their spatial
@@ -5174,7 +5303,7 @@ def update_all_species(c: Any, mp: Any) -> None:
     # 3. Update equilibrium isotope speciation companions (e.g. HS_S32, H2S_S32 from H2S_tot_S32)
     speciation_defs = getattr(mp, "speciation", {})
     if getattr(mp, "isotopes", False) and isinstance(speciation_defs, dict):
-        for sys_name, sys_cfg in speciation_defs.items():
+        for _sys_name, sys_cfg in speciation_defs.items():
             if not isinstance(sys_cfg, dict):
                 continue
             eq_frac_cfg = sys_cfg.get("equilibrium_fractionation", sys_cfg.get("isotope_fractionation"))
@@ -5204,12 +5333,12 @@ def update_all_species(c: Any, mp: Any) -> None:
                 for sk, sm in sub_sp_map.items():
                     iso_to_parent[sk] = sk
                     if isinstance(sm, dict) and isinstance(sm.get("isotopes"), dict):
-                        for ik in sm["isotopes"].keys():
+                        for ik in sm["isotopes"]:
                             iso_to_parent[str(ik)] = sk
                 for s_k, s_m in species_defs.items():
                     if isinstance(s_m, dict) and s_m.get("isotope_of") in sub_sp_map:
                         iso_to_parent.setdefault(str(s_k), str(s_m["isotope_of"]))
-                for k_a in alpha_entry.keys():
+                for k_a in alpha_entry:
                     ck = str(k_a).strip()
                     toks = None
                     if "_to_" in ck:
@@ -5231,7 +5360,6 @@ def update_all_species(c: Any, mp: Any) -> None:
             if c_sp1 is None or c_sp2 is None or c_primary is None:
                 continue
 
-            val_primary = get_v(c_primary)
             val_sp1 = get_v(c_sp1)
             val_sp2 = get_v(c_sp2)
 
@@ -5287,10 +5415,10 @@ def update_all_species(c: Any, mp: Any) -> None:
                         if tokens and len(tokens) == 2:
                             t1, t2 = tokens[0].strip(), tokens[1].strip()
                             # If key specifies iso2_to_iso1 (e.g. H2S_S32_to_HS_S32)
-                            if (t1 == iso2_name or t1 == sp2) and (t2 == iso1_name or t2 == sp1):
+                            if (t1 in (iso2_name, sp2)) and (t2 in (iso1_name, sp1)):
                                 alpha_val = float(v_a)
                                 break
-                            elif (t1 == iso1_name or t1 == sp1) and (t2 == iso2_name or t2 == sp2):
+                            elif (t1 in (iso1_name, sp1)) and (t2 in (iso2_name, sp2)):
                                 alpha_val = 1.0 / float(v_a)
                                 break
                         else:
@@ -5677,7 +5805,7 @@ def compute_apparent_rate_constant(
     a: float = 0.21,
     b: float = 1.22,
 ) -> np.ndarray:
-    """Computes Middleburg power-law organic matter degradation rate constant [1/s].
+    """Compute Middelburg power-law organic matter degradation rate constant [1/s].
 
     k_POC(age) = a * (age + a0)**(-b) [yr^-1] converted to SI [s^-1].
 
@@ -5734,7 +5862,7 @@ class AgeProfile:
         phi: Any = None,
         Db: Any = None,
     ) -> np.ndarray:
-        """Evaluates the age profile on the given grid coordinates and transport parameters."""
+        """Evaluate the age profile on the given grid coordinates and transport parameters."""
         z_use = z if z is not None else self.z
         w_use = w if w is not None else self.w
         phi_use = phi if phi is not None else self.phi
@@ -5772,12 +5900,15 @@ class AgeProfile:
             raise ValueError(f"Unknown sed_age mode: '{self.mode}'. Must be 'relative' or 'direct'.")
 
     def __mul__(self, other: Any) -> AgeScaledExpression:
+        """Scale this age profile by ``other``."""
         return AgeScaledExpression(self, other)
 
     def __rmul__(self, other: Any) -> AgeScaledExpression:
+        """Right-scale this age profile by ``other``."""
         return AgeScaledExpression(self, other)
 
     def __repr__(self) -> str:
+        """Return a developer-readable representation of this profile."""
         return f"sed_age(mode={self.mode!r}, a0={self.a0}, a={self.a}, b={self.b})"
 
 
@@ -5789,6 +5920,7 @@ class AgeScaledExpression:
         self.factor = factor
 
     def evaluate(self, z: Any = None, w: Any = None, phi: Any = None, Db: Any = None) -> np.ndarray:
+        """Evaluate the scaled age-profile expression in SI base units."""
         import pint
 
         ureg = pint.UnitRegistry()
@@ -5810,6 +5942,7 @@ class AgeScaledExpression:
             raise TypeError(f"Unsupported factor type in AgeScaledExpression: {type(self.factor)}")
 
     def __repr__(self) -> str:
+        """Return a developer-readable representation of this expression."""
         return f"{self.factor} * {self.age_profile!r}"
 
 
@@ -5817,8 +5950,9 @@ class CellProfile:
     """Represents a depth-dependent live microbial cell abundance scaling profile X(z).
 
     Supports multi-order-of-magnitude downcore decline of active cells:
-    - ``mode="power_law"``: ((z + z0) / z0) ** (-b) (normalized to 1.0 at z = 0)
-    - ``mode="exponential"``: exp(-z / z_decay)
+
+    - ``mode="power_law"``: ``X0 * ((z + z0) / z0) ** (-b)`` (value ``X0`` at ``z = 0``)
+    - ``mode="exponential"``: ``X0 * exp(-z / z_decay)`` (value ``X0`` at ``z = 0``)
     """
 
     def __init__(
@@ -5855,12 +5989,15 @@ class CellProfile:
             raise ValueError(f"Unknown CellProfile mode: '{self.mode}'. Expected 'power_law' or 'exponential'.")
 
     def __mul__(self, other: Any) -> CellScaledExpression:
+        """Scale this cell profile by ``other``."""
         return CellScaledExpression(self, other)
 
     def __rmul__(self, other: Any) -> CellScaledExpression:
+        """Right-scale this cell profile by ``other``."""
         return CellScaledExpression(self, other)
 
     def __repr__(self) -> str:
+        """Return a developer-readable representation of this profile."""
         return f"CellProfile(mode={self.mode!r}, X0={self.X0}, z0={self.z0}, b={self.b})"
 
 
@@ -5872,6 +6009,7 @@ class CellScaledExpression:
         self.factor = factor
 
     def evaluate(self, z: Any = None) -> np.ndarray:
+        """Evaluate the scaled live-cell profile expression in SI base units."""
         import pint
 
         ureg = pint.UnitRegistry()
@@ -5884,6 +6022,7 @@ class CellScaledExpression:
         raise TypeError(f"Unsupported factor type in CellScaledExpression: {type(self.factor)}")
 
     def __repr__(self) -> str:
+        """Return a developer-readable representation of this expression."""
         return f"{self.factor} * {self.cell_profile!r}"
 
 
@@ -5920,7 +6059,7 @@ def sed_age(
     Supports two operation modes:
 
     * mode="relative": Dimensionless attenuation factor ((age + a0) / a0)**(-b) with surface value 1.0.
-    * mode="direct": Direct Middelburg apparent degradation rate constant [1/s]: a * (age + a0)**(-b).
+    * ``mode="direct"``: Direct Middelburg apparent degradation rate constant [1/s]: ``a * (age + a0)**(-b) / (365.25 * 86400.0)``.
 
     Parameters
     ----------
@@ -5955,7 +6094,7 @@ def sed_age(
 def _find_constant_location(
     key: str, filename: str | Any = None, calling_frame: Any = None
 ) -> tuple[str | None, int | None]:
-    """Finds the source file name and line number where constant key was defined."""
+    """Find the source file name and line number where constant key was defined."""
     import ast
     import inspect
     from pathlib import Path
@@ -6001,33 +6140,43 @@ def convert_reaction_constants(
     filename: str | Any = None,
     mp: Any = None,
 ) -> dict:
-    """Converts a dictionary of reaction constants with units into model SI base units.
+    """Convert a dictionary of reaction constants with units into model SI base units.
 
-    Each constant value should be a string parsable by pint (e.g. '10 1/year',
-    '1e-3 dimensionless', '0.9 umol/cm^3', 'age * 0.01 1/year'), an AgeProfile/AgeScaledExpression,
-    or a numeric value. Converts directly to model units (meter, second, mole).
+    Each constant value may be a string parsable by pint (e.g. ``'10 1/year'``,
+    ``'1e-3 dimensionless'``, ``'0.9 umol/cm^3'``, ``'age * 0.01 1/year'``), an
+    :class:`AgeProfile` / :class:`AgeScaledExpression`, a :class:`CellProfile` /
+    :class:`CellScaledExpression`, a ``callable(z)``, a ``numpy.ndarray``, or a
+    numeric scalar. When ``mp`` lacks ``z`` (or ``w`` for age profiles), profile
+    objects are stored for deferred evaluation. Converts directly to SI base
+    units (meter, second, mole).
 
     Parameters
     ----------
     constants : dict
-        Mapping from constant name to unit string, age-scaled expression, or numeric value.
+        Mapping from constant name to unit string, profile/expression, callable,
+        array, or numeric value.
     k_values : dict, optional
         Target dictionary or data_container to populate. If None, a new dict is returned.
     filename : str or Path, optional
         Source file path for error reporting.
     mp : Any, optional
-        Model parameters container supplying grid coordinates 'z', burial velocity 'w',
-        porosity 'phi', and bioturbation 'Db' when evaluating age profiles.
+        Model parameters container supplying grid coordinates ``z``, burial
+        velocity ``w``, porosity ``phi``, and bioturbation ``Db`` when evaluating
+        age or cell profiles.
 
     Returns
     -------
     dict
-        The populated k_values dictionary.
+        The populated ``k_values`` dictionary.
 
     Raises
     ------
-    ValueError
-        If pint cannot parse or convert a unit string, with the file and line number.
+    UnitParseError
+        If pint cannot parse or convert a unit string (subclass of
+        ``MantisError`` and ``ValueError``).
+    InputFileError
+        If a constant has an unsupported value type (subclass of ``MantisError``
+        and ``ValueError``).
 
     """
     import inspect

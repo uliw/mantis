@@ -1,21 +1,21 @@
 #!/usr/bin/env python
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
 """Plot diagenetic modeling data.
 
 This module provides flexible plotting functionality for diagenetic modeling data.
@@ -59,6 +59,7 @@ Custom Plot Description::
 """
 
 import argparse
+import contextlib
 import importlib.util
 import pathlib as pl
 import re
@@ -199,8 +200,8 @@ def plot(
 
     Returns
     -------
-    matplotlib.figure.Figure
-        The rendered matplotlib Figure instance.
+    tuple[matplotlib.figure.Figure, list[matplotlib.axes.Axes]]
+        ``(fig, ax_objects)`` containing the rendered figure and subplot axes.
 
     """
     # Use default plot structure if none provided
@@ -237,10 +238,8 @@ def plot(
         if hasattr(fig, "set_layout_engine"):
             fig.set_layout_engine("constrained")
         else:
-            try:
+            with contextlib.suppress(Exception):
                 fig.set_constrained_layout(True)
-            except Exception:
-                pass
         axes = fig.subplots(n_subplots, 1)
         if n_subplots == 1:
             axes = [axes]
@@ -291,7 +290,7 @@ def plot(
     ax_objects = []
 
     # Process each subplot
-    for idx, (subplot_key, subplot_config) in enumerate(valid_subplots.items()):
+    for idx, (_subplot_key, subplot_config) in enumerate(valid_subplots.items()):
         # Setup axes for this subplot
         ax_main, right_axes = _setup_subplot_axes(axes[idx], subplot_config)
         all_axes.append(ax_main)
@@ -406,7 +405,7 @@ def plot(
         _apply_all_options(ax_main, right_axes, subplot_config)
 
     # Adjust x-axis length for all plots that don't have an explicit xlim or have None boundary
-    for idx, (subplot_key, subplot_config) in enumerate(valid_subplots.items()):
+    for idx, (_subplot_key, subplot_config) in enumerate(valid_subplots.items()):
         ax_main = ax_objects[idx]
         cfg_xlim = subplot_config.get("xlim")
         if cfg_xlim is None:
@@ -478,12 +477,13 @@ def _load_measured_data(measured_data_path):
     if mpath.exists():
         return pd.read_csv(mpath)
 
-    warnings.warn(f"Measured data file not found: {measured_data_path}")
+    warnings.warn(f"Measured data file not found: {measured_data_path}", stacklevel=2)
     return None
 
 
 def _setup_subplot_axes(ax_main, subplot_config):
     """Configure twin axes for a subplot based on configuration.
+
     Series under the same key share a twin axis.
 
     Args:
@@ -575,9 +575,12 @@ def _draw_series(ax, x_data, series_list, df2):
         # Standard: [y_data, label, kwargs] where series[1] is a string.
         # Custom:   [x_data, y_data, label, kwargs] where series[1] is an array/Series (not a string).
         has_custom_x = False
-        if len(series) >= 3 and not isinstance(series[1], (str, bytes)):
-            if hasattr(series[1], "__len__") or hasattr(series[1], "__array__"):
-                has_custom_x = True
+        if (
+            len(series) >= 3
+            and not isinstance(series[1], (str, bytes))
+            and (hasattr(series[1], "__len__") or hasattr(series[1], "__array__"))
+        ):
+            has_custom_x = True
 
         if has_custom_x:
             series_x_data = series[0]
@@ -660,7 +663,7 @@ def _add_unified_legend(ax_main, right_axes, subplot_config):
     final_lines = []
     final_labels = []
     seen_labels = set()
-    for line, label in zip(raw_lines, raw_labels):
+    for line, label in zip(raw_lines, raw_labels, strict=False):
         if label not in seen_labels:
             final_lines.append(line)
             final_labels.append(label)
@@ -717,7 +720,7 @@ def _apply_all_options(ax_main, right_axes, subplot_config):
     # The axes were created in order of 'keys_to_check' in _setup_subplot_axes.
     unique_twin_axes = []
     seen_axes = set()
-    for ax, key, s_idx, s in right_axes:
+    for ax, _key, _s_idx, _s in right_axes:
         if ax not in seen_axes:
             unique_twin_axes.append(ax)
             seen_axes.add(ax)
@@ -806,7 +809,7 @@ def _resolve_species_column(df, name):
 
 
 def _resolve_rate_column(df, name):
-    """Find reaction rate column in df (e.g. f_SO4, or f_POC_slow + f_POC_fast)."""
+    """Find a reaction rate column in ``df`` (summing ``CaCO3``/``POC`` pools, scaling ``D_bio`` by ``1e6``)."""
     if name == "CaCO3":
         if "f_Calcite" in df.columns and "f_Aragonite" in df.columns:
             return df["f_Calcite"] + df["f_Aragonite"]
@@ -909,7 +912,7 @@ def _collect_all_layout_species(module):
                 _inspect_spec(getattr(module, attr))
 
     if hasattr(module, "species_mapping") and isinstance(module.species_mapping, dict):
-        for k in module.species_mapping.keys():
+        for k in module.species_mapping:
             if k != "z" and k not in collected:
                 collected.append(k)
 
@@ -917,9 +920,10 @@ def _collect_all_layout_species(module):
 
 
 def _build_layout_palette(module, colormap_spec, colormap_override):
-    """Collect all data/species names that will be plotted across all layout panels,
-    establish entity groupings so related elements (e.g. SO4, f_SO4, d34S_SO4)
-    share color attributes, and assign unified styles before building panels.
+    """Collect plotted names across layout panels and assign unified entity styles.
+
+    Establishes entity groupings so related columns (e.g. SO4, f_SO4, d34S_SO4)
+    share color attributes before building panels.
     """
     # 1. Collect all data names that will be plotted by the layout file
     collected_names = _collect_all_layout_species(module)
@@ -940,7 +944,7 @@ def _build_layout_palette(module, colormap_spec, colormap_override):
 
     is_species_dict = isinstance(colormap_override, dict) and any(
         k not in ("color", "lw", "linestyle", "fill_only", "fillonly", "zorder", "alpha", "marker")
-        for k in colormap_override.keys()
+        for k in colormap_override
     )
 
     try:
@@ -1214,6 +1218,7 @@ def _convert_concentration_unit(series, target_units, base_units="mmol/L"):
 
 def _convert_generic_unit(series, from_unit, to_unit, df=None, ext_df=None, rel_to="Fe"):
     """Convert data series from an arbitrary source unit to a target display unit.
+
     Supports Pint dimensional analysis as well as geochemical dry weight percent (wt%).
     """
     if from_unit is None or to_unit is None:
@@ -1423,9 +1428,10 @@ def _infer_spec_kind(spec):
     if species:
         first_sp = species[0]
         sp_name, _ = _unpack_species_entry(first_sp)
-        if isinstance(sp_name, str):
-            if re.match(r"^d[0-9]*[A-Za-z]*_", sp_name) or sp_name.startswith("d_"):
-                return "isotopes"
+        if isinstance(sp_name, str) and (
+            re.match(r"^d[0-9]*[A-Za-z]*_", sp_name) or sp_name.startswith("d_")
+        ):
+            return "isotopes"
     if "units" in spec:
         u = str(spec["units"]).lower()
         if "wt" in u:
@@ -1450,8 +1456,10 @@ def _compile_single_spec(
     mapped_external_series,
     measured_data_as=None,
 ):
-    """Compile a single spec dictionary (liquid, solid, reaction_rate, or isotope)
-    into target_subplot at pos_axis_key ('left', 'right1', 'right2', etc.).
+    """Compile a single spec dictionary into ``target_subplot`` at ``pos_axis_key``.
+
+    Handles liquid, solid, reaction_rate, or isotope specs at ``'left'``,
+    ``'right1'``, ``'right2'``, etc.
     """
     kind = _infer_spec_kind(spec)
     species_list = spec.get("species", [])
@@ -1741,8 +1749,9 @@ def _compile_panel(
 
 def compile_declarative_layout(module, df, layout_path, measured_data_path=None):
     """Compile a declarative layout module into a plot_description dictionary.
-    Supports flexible 'plot_panels' list of panel specifications as well as
-    top-level declarations ('liquid_species', 'solid_species', etc.).
+
+    Supports flexible ``'plot_panels'`` lists as well as top-level declarations
+    (``'liquid_species'``, ``'solid_species'``, etc.).
     """
     # 1. Global settings
     # Support z_scale, depth_scale, or zscale
@@ -1751,10 +1760,7 @@ def compile_declarative_layout(module, df, layout_path, measured_data_path=None)
         "z_scale",
         getattr(module, "depth_scale", getattr(module, "zscale", "log")),
     )
-    if str(depth_scale).lower() in ("lin", "linear"):
-        depth_scale = "linear"
-    else:
-        depth_scale = "log"
+    depth_scale = "linear" if str(depth_scale).lower() in ("lin", "linear") else "log"
 
     # Support z_lim, depth_lim, or zlim
     depth_lim = getattr(
@@ -1834,7 +1840,7 @@ def compile_declarative_layout(module, df, layout_path, measured_data_path=None)
                 _resolve_species_column(df, sp_key)
             except KeyError:
                 if f"f_{sp_key}" not in df.columns and f"c_{sp_key}" not in df.columns and sp_key not in df.columns:
-                    raise KeyError(f"Species mapping key '{sp_key}' does not exist in mantis dataframe.")
+                    raise KeyError(f"Species mapping key '{sp_key}' does not exist in mantis dataframe.") from None
             if ext_col not in ext_df.columns:
                 raise KeyError(
                     f"Mapped external column '{ext_col}' does not exist in comparison data '{comp_file}'. "
@@ -2046,12 +2052,15 @@ def load_layout_from_file(df, layout_path, measured_data_path=None):
 
 
 class BrokenYTransform(mtransforms.Transform):
+    """Forward matplotlib transform omitting the interval ``[y1, y2]`` from an axis."""
+
     input_dims = 1
     output_dims = 1
     is_separable = True
     has_inverse = True
 
     def __init__(self, axis, y1, y2, gap_ratio=0.03, split_ratio=0.5):
+        """Initialize the broken-axis transform with break bounds and visual gap ratios."""
         super().__init__()
         self.axis = axis
         self.y1 = float(min(y1, y2))
@@ -2085,6 +2094,7 @@ class BrokenYTransform(mtransforms.Transform):
         return ymin, ymax, y_low, y_high, p1, p2
 
     def transform_non_affine(self, a):
+        """Map data coordinates onto compressed axis-fraction coordinates across the break."""
         ymin, ymax, y_low, y_high, p1, p2 = self._get_params()
         vals = np.asarray(a, dtype=float)
         res = np.zeros_like(vals)
@@ -2109,20 +2119,25 @@ class BrokenYTransform(mtransforms.Transform):
         return res
 
     def inverted(self):
+        """Return the inverse transform corresponding to this broken-axis mapping."""
         return InvertedBrokenYTransform(self)
 
 
 class InvertedBrokenYTransform(mtransforms.Transform):
+    """Inverse transform mapping compressed broken-axis coordinates back to data space."""
+
     input_dims = 1
     output_dims = 1
     is_separable = True
     has_inverse = True
 
     def __init__(self, fwd):
+        """Initialize with a reference to the forward :class:`BrokenYTransform`."""
         super().__init__()
         self.fwd = fwd
 
     def transform_non_affine(self, a):
+        """Map axis-fraction coordinates back into original data coordinates."""
         ymin, ymax, y_low, y_high, p1, p2 = self.fwd._get_params()
         vals = np.asarray(a, dtype=float)
         res = np.zeros_like(vals)
@@ -2147,11 +2162,15 @@ class InvertedBrokenYTransform(mtransforms.Transform):
         return res
 
     def inverted(self):
+        """Return the original forward :class:`BrokenYTransform`."""
         return self.fwd
 
 
 class BrokenLocator(mticker.Locator):
+    """Matplotlib tick locator that omits ticks inside a broken interval ``[y1, y2]``."""
+
     def __init__(self, y1, y2, axis=None):
+        """Initialize tick locators for the lower and upper segments outside ``[y1, y2]``."""
         super().__init__()
         self.y1 = float(min(y1, y2))
         self.y2 = float(max(y1, y2))
@@ -2160,6 +2179,7 @@ class BrokenLocator(mticker.Locator):
         self.loc2 = mticker.MaxNLocator(nbins=4, steps=[1, 2, 2.5, 5, 10])
 
     def tick_values(self, vmin, vmax):
+        """Compute major tick locations across ``[vmin, vmax]`` excluding the break gap."""
         y1 = self.y1
         y2 = self.y2
         low_min, low_max = min(vmin, y1), max(vmin, y1)
@@ -2183,6 +2203,7 @@ class BrokenLocator(mticker.Locator):
         return np.array(filtered)
 
     def __call__(self):
+        """Return tick locations for the attached axis view interval."""
         if hasattr(self, "axis") and self.axis is not None:
             vmin, vmax = self.axis.get_view_interval()
         else:
@@ -2191,9 +2212,12 @@ class BrokenLocator(mticker.Locator):
 
 
 class BrokenYScale(mscale.ScaleBase):
+    """Custom matplotlib scale named ``'broken_y'`` that hides an interior interval."""
+
     name = "broken_y"
 
     def __init__(self, *args, y1=-4, y2=20, gap_ratio=0.03, split_ratio=0.5, **kwargs):
+        """Initialize the broken-axis scale for the given axis and break interval."""
         axis = args[0] if args else None
         super().__init__(axis)
         self.axis = axis
@@ -2204,15 +2228,18 @@ class BrokenYScale(mscale.ScaleBase):
         self._transform = BrokenYTransform(axis, self.y1, self.y2, self.gap_ratio, self.split_ratio)
 
     def get_transform(self):
+        """Return the forward :class:`BrokenYTransform` for this scale."""
         return self._transform
 
     def set_default_locators_and_formatters(self, axis):
+        """Attach :class:`BrokenLocator` and a scalar formatter to ``axis``."""
         self.axis = axis
         self._transform.axis = axis
         axis.set_major_locator(BrokenLocator(self.y1, self.y2, axis=axis))
         axis.set_major_formatter(mticker.ScalarFormatter())
 
     def limit_range_for_scale(self, vmin, vmax, minpos):
+        """Return ``(vmin, vmax)`` unchanged."""
         return vmin, vmax
 
 
@@ -2226,10 +2253,8 @@ def _update_broken_y_marks(ax):
 
     # Clean up previous artists
     for artist in getattr(ax, "_broken_y_artists", []):
-        try:
+        with contextlib.suppress(Exception):
             artist.remove()
-        except Exception:
-            pass
     ax._broken_y_artists = []
 
     transform = ax.yaxis.get_transform()
@@ -2508,7 +2533,7 @@ def _apply_matplotlib_options(ax, options):
                 }
                 eval(f"broken_axis(ax, {args_str})", safe_dict)
             except Exception as e:
-                warnings.warn(f"Failed to execute {method_name}({args_str}): {e}")
+                warnings.warn(f"Failed to execute {method_name}({args_str}): {e}", stacklevel=2)
             continue
 
         # Intercept exclude_y
@@ -2517,12 +2542,12 @@ def _apply_matplotlib_options(ax, options):
                 safe_dict = {"ax": ax, "exclude_y": exclude_y, "__builtins__": {}}
                 eval(f"exclude_y(ax, {args_str})", safe_dict)
             except Exception as e:
-                warnings.warn(f"Failed to execute exclude_y({args_str}): {e}")
+                warnings.warn(f"Failed to execute exclude_y({args_str}): {e}", stacklevel=2)
             continue
 
         # Check if method exists on axis
         if not hasattr(ax, method_name):
-            warnings.warn(f"Axis does not have method '{method_name}', skipping")
+            warnings.warn(f"Axis does not have method '{method_name}', skipping", stacklevel=2)
             continue
 
         # Execute the method call using eval in a context where 'ax' is local
@@ -2530,13 +2555,14 @@ def _apply_matplotlib_options(ax, options):
             safe_dict = {"ax": ax, "__builtins__": {}}
             eval(f"ax.{method_name}({args_str})", safe_dict)
         except Exception as e:
-            warnings.warn(f"Failed to execute {method_name}({args_str}): {e}")
+            warnings.warn(f"Failed to execute {method_name}({args_str}): {e}", stacklevel=2)
 
 
 def _get_default_plot_description(df):
     """Generate generic plot description dynamically from DataFrame columns.
 
-    Inspects available species concentrations (c_*) and reaction rates (f_*).
+    Inspects available species concentrations (``c_*``), isotope delta values
+    (``d_*``, ``d34*``, ``d13*``), and reaction rates (``f_*``).
     """
     if "z" not in df.columns:
         raise ValueError("DataFrame missing 'z' column for plot x-axis.")
@@ -2569,7 +2595,7 @@ def _get_default_plot_description(df):
         plot_desc["isotopes"] = {
             "xaxis": [df.z, "Depth [m]"],
             "left": delta_plots,
-            "left_ylabel": r"$\delta$ [‰]",
+            "left_ylabel": r"$\delta$ [mUr]",
             "legend": True,
         }
 
@@ -2592,6 +2618,7 @@ def _get_default_plot_description(df):
 
 
 def main(argv=None):
+    """Run the command-line plotting utility for MANTIS CSV outputs."""
     parser = argparse.ArgumentParser(
         description="Plot diagenetic modeling results with optional measured data overlay.",
         formatter_class=argparse.RawTextHelpFormatter,
@@ -2629,17 +2656,16 @@ def main(argv=None):
         default=None,
         type=str,
         help=(
-            "Path to a Python file defining the plot layout.\n"
-            "The file must contain a 'get_layout(df)' function.\n\n"
+            "Path to a declarative Python plot layout module.\n"
+            "Compiled via load_layout_from_file / compile_declarative_layout.\n\n"
             "Example layout file content:\n"
             "--------------------------------------------------\n"
-            "def get_layout(df):\n"
-            "    return {\n"
-            "        'subplot1': {\n"
-            "            'xaxis': [df.z, 'Depth [m]'],\n"
-            "            'left':  [[df.c_SO4, 'SO4', {'color': 'C0'}]]\n"
-            "        }\n"
+            "PLOT_LAYOUT = {\n"
+            "    'subplot1': {\n"
+            "        'xaxis': ('z', 'Depth [m]'),\n"
+            "        'left':  [('c_SO4', 'SO4', {'color': 'C0'})],\n"
             "    }\n"
+            "}\n"
             "--------------------------------------------------"
         ),
     )
@@ -2696,12 +2722,10 @@ if __name__ == "__main__":
 def show_grid(
     ax, grid, step=50, thickness="0.1 pt", color="lightgrey", alpha=0.3, **kwargs
 ):
-    """Plot a vertical line each multiple of a mesh coordinate.
+    """Plot a vertical line at every ``step``-th grid index.
 
-    Add this to the plot referenced by ax
-
-    Line thickness and color, and transparency can be modified by the
-    above parameters.
+    Line thickness, color, and transparency can be customized via the
+    parameters above (or ``linewidth`` / ``lw`` in ``kwargs``).
     """
     import numpy as np
 

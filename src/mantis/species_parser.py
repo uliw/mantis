@@ -1,20 +1,20 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
 """Parser and validator for MANTIS species definitions and isotope standards.
 
 Enforces the modern declarative schema without legacy backwards compatibility:
@@ -272,7 +272,7 @@ def parse_boundary_condition(
 
 
 def get_l_mass(bulk: float, delta: float, standard_ratio: float) -> float:
-    """Compute light isotope mass from bulk mass, delta (mUr/permil), and standard ratio."""
+    """Compute light isotope mass from bulk mass, delta (mUr), and standard ratio."""
     r_val = (delta / 1000.0 + 1.0) * standard_ratio
     return bulk / (1.0 + r_val)
 
@@ -567,13 +567,29 @@ def validate_and_normalize_speciation(
     module_ph: float | None = None,
     isotope_standards: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Validate explicit speciation blocks, normalize presets/pKa lists, and synthesize carbonate species.
+    """Validate explicit speciation blocks, normalize presets/pKa lists, and synthesize species.
 
     Supports unified declarative speciation blocks:
-      - 'carbonate_system': thermodynamic seawater carbonate speciation (DIC + TA -> CO2, HCO3, CO3, Hplus, OH, pH)
-      - 'acid_base': acid-base conjugate systems (explicit dict, ``preset``, or ``pKa`` + ``species`` list)
-      - 'partition': solid-liquid phase partitioning of lumped pools (e.g. Fe2_total -> dissolved, sorbed)
-      - 'complexation': aqueous ligand complexation and free ion fractions (e.g. Fe2_liq, FeHS+)
+      - ``'carbonate_system'`` (alias ``'carbonate'``): thermodynamic seawater
+        carbonate speciation (DIC + TA -> CO2, HCO3, CO3, Hplus, OH, pH)
+      - ``'acid_base'``: acid-base conjugate systems (explicit dict, ``preset``,
+        or ``pKa`` + ``species`` list)
+      - ``'partition'``: solid-liquid phase partitioning of lumped pools
+        (e.g. Fe2_total -> dissolved, sorbed)
+      - ``'complexation'``: aqueous ligand complexation and free ion fractions
+        (e.g. Fe2_liq, FeHS+)
+      - ``'custom'``: user-supplied speciation expressions
+
+    Mutates ``species_defs`` and ``bc_map`` in place to synthesize implied
+    sub-species, carbonate master variables, and isotope companions.
+
+    Raises
+    ------
+    ValidationError
+        On conflicting pH/carbonate boundary definitions, invalid presets, or
+        invalid pKa specifications.
+    SystemExit
+        With exit code 1 on schema validation errors.
     """
     from mantis.chemistry import (
         ACID_BASE_PRESETS,
@@ -913,9 +929,8 @@ def validate_and_normalize_speciation(
         fractions = norm_sys.get("fractions", {})
         if isinstance(fractions, dict):
             primary_sp = norm_sys.get("primary") or norm_sys.get("parent")
-            if isinstance(primary_sp, str) and primary_sp in species_defs:
-                if "partition" not in species_defs[primary_sp]:
-                    species_defs[primary_sp]["partition"] = copy.deepcopy(fractions)
+            if isinstance(primary_sp, str) and primary_sp in species_defs and "partition" not in species_defs[primary_sp]:
+                species_defs[primary_sp]["partition"] = copy.deepcopy(fractions)
 
         # Register any sub-species declared in this speciation block into species_defs
         sub_sp = norm_sys.get("species", {})
@@ -1016,7 +1031,7 @@ def validate_and_normalize_speciation(
         if eq_frac_cfg is not None:
             alpha_val = eq_frac_cfg.get("alpha") if isinstance(eq_frac_cfg, dict) else eq_frac_cfg
             if isinstance(alpha_val, dict):
-                for a_key in alpha_val.keys():
+                for a_key in alpha_val:
                     clean_k = str(a_key).strip()
                     tokens = None
                     if "_to_" in clean_k:

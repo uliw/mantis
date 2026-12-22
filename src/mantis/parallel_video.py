@@ -1,22 +1,25 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-Copyright (C), 2026 - Ulrich G. Wortmann
+"""Parallel video rendering pipeline using multiprocessing and FFmpeg."""
 
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
 from __future__ import annotations
 
+import contextlib
 import multiprocessing as mp
 import os
 import queue
@@ -37,6 +40,7 @@ if TYPE_CHECKING:
 
 def get_default_video_workers() -> int:
     """Return the default number of worker processes for parallel video rendering.
+
     Restricted to 60% of all available CPU cores, minimum 1.
     """
     cores = os.cpu_count() or 1
@@ -45,8 +49,11 @@ def get_default_video_workers() -> int:
 
 def detect_ffmpeg_encoder(target_ext: str = ".mp4") -> tuple[str, list[str]]:
     """Detect the most suitable FFmpeg video encoder available on the system.
+
     Tests candidate encoders with a minimal 1-frame probe to ensure compatibility.
-    Prioritizes libx264, libopenh264, mpeg4, and libvpx-vp9.
+    For ``.webm`` targets, prioritizes ``libvpx-vp9`` and ``libvpx``; for other
+    containers (e.g. ``.mp4``), prioritizes ``libx264``, ``libopenh264``,
+    ``mpeg4``, and ``libvpx-vp9``. Falls back to ``mpeg4`` if no probe succeeds.
     """
     is_webm = target_ext.lower() == ".webm"
 
@@ -66,8 +73,7 @@ def detect_ffmpeg_encoder(target_ext: str = ".mp4") -> tuple[str, list[str]]:
     try:
         res = subprocess.run(
             ["ffmpeg", "-encoders"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
             timeout=5,
         )
@@ -115,9 +121,11 @@ def detect_ffmpeg_encoder(target_ext: str = ".mp4") -> tuple[str, list[str]]:
 
 
 class IndexedVideoQueue:
-    """Queue wrapper that intercepts put() calls from the simulation solver,
-    attaches an incrementing frame index (0, 1, 2, ...), caches the latest snapshot,
-    and delegates to an underlying BoundedVideoQueue.
+    """Wrap a bounded queue to attach incrementing frame indices and cache snapshots.
+
+    Intercepts ``put()`` calls from the simulation solver, attaches an
+    incrementing frame index (0, 1, 2, ...), caches the latest snapshot, and
+    delegates to an underlying :class:`BoundedVideoQueue`.
     """
 
     def __init__(self, bounded_queue: BoundedVideoQueue):
@@ -127,9 +135,11 @@ class IndexedVideoQueue:
 
     @property
     def last_snapshot(self) -> tuple[dict[str, np.ndarray], str] | None:
+        """Latest ``(data, title)`` snapshot passed to :meth:`put`."""
         return self._last_snapshot
 
     def put(self, item: Any, block: bool = True, timeout: float | None = None) -> bool:
+        """Attach the next frame index and enqueue ``item`` on the underlying queue."""
         if item is None:
             return self._bq.put(None, block=block, timeout=timeout)
 
@@ -140,30 +150,39 @@ class IndexedVideoQueue:
         return self._bq.put(indexed_item, block=block, timeout=timeout)
 
     def put_nowait(self, item: Any) -> bool:
+        """Enqueue ``item`` without blocking."""
         return self.put(item, block=False)
 
     def get(self, block: bool = True, timeout: float | None = None) -> Any:
+        """Remove and return an item from the underlying queue."""
         return self._bq.get(block=block, timeout=timeout)
 
     def get_nowait(self) -> Any:
+        """Remove and return an item from the underlying queue without blocking."""
         return self._bq.get_nowait()
 
     def qsize(self) -> int:
+        """Return the approximate number of queued items."""
         return self._bq.qsize()
 
     def empty(self) -> bool:
+        """Return ``True`` if the underlying queue is empty."""
         return self._bq.empty()
 
     def full(self) -> bool:
+        """Return ``True`` if the underlying queue is full."""
         return self._bq.full()
 
     def stop(self) -> None:
+        """Signal the underlying queue to unblock waiting producers."""
         self._bq.stop()
 
     def cancel_join_thread(self) -> None:
+        """Cancel joining the underlying queue's background feeder thread."""
         self._bq.cancel_join_thread()
 
     def close(self) -> None:
+        """Stop and close the underlying queue."""
         self._bq.close()
 
 
@@ -176,15 +195,15 @@ def _video_render_worker(
     task_queue: Any,
     result_queue: Any,
 ) -> None:
-    """Worker process target function.
-    Reads (frame_idx, data, title) from task_queue, renders plot into Matplotlib Agg,
-    extracts raw RGBA bytes, and pushes (frame_idx, buf, width, height) to result_queue.
-    Reuses figure handle across frames for maximum speed.
+    """Render video frames in a background worker process.
+
+    Reads ``(frame_idx, data, title)`` from ``task_queue``, renders the plot
+    into Matplotlib Agg, extracts raw RGBA bytes, and pushes
+    ``(frame_idx, buf, width, height)`` to ``result_queue``. Reuses figure
+    handles across frames for speed.
     """
-    try:
+    with contextlib.suppress(OSError):
         os.setpgrp()
-    except OSError:
-        pass
 
     if hasattr(signal, "SIGINT"):
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -255,16 +274,12 @@ def _video_render_worker(
             result_queue.put((frame_idx, None, 0, 0))
 
     if fig is not None:
-        try:
+        with contextlib.suppress(Exception):
             plt.close(fig)
-        except Exception:
-            pass
 
     # Signal completion of this worker
-    try:
+    with contextlib.suppress(Exception):
         result_queue.put(None)
-    except Exception:
-        pass
 
 
 def _video_sequencer(
@@ -276,14 +291,14 @@ def _video_sequencer(
     codec_name: str,
     codec_args: list[str],
 ) -> None:
-    """Sequencer process target function.
-    Collects rendered frames from workers, reassembles them in strict sequential order
-    (0, 1, 2, ...), and streams raw RGBA buffers directly into FFmpeg's stdin pipe.
+    """Reassemble rendered frames in order and pipe them to FFmpeg.
+
+    Collects rendered frames from workers, reassembles them in strict sequential
+    order (0, 1, 2, ...), and streams raw RGBA buffers directly into FFmpeg's
+    stdin pipe.
     """
-    try:
+    with contextlib.suppress(OSError):
         os.setpgrp()
-    except OSError:
-        pass
 
     if hasattr(signal, "SIGINT"):
         signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -392,9 +407,11 @@ def _video_sequencer(
 
 
 class ParallelVideoManager:
-    """Manages multi-core concurrent video rendering for MANTIS.
-    Spawns worker processes (defaulting to 60% of all CPU cores) and a sequencer process.
-    Provides backpressure through an IndexedVideoQueue (default max 100 entries).
+    """Manage multi-core concurrent video rendering for MANTIS.
+
+    Spawns worker processes (defaulting to 60% of all CPU cores) and a sequencer
+    process. Provides backpressure through an :class:`IndexedVideoQueue`
+    (default max 100 entries).
     """
 
     def __init__(
@@ -441,6 +458,7 @@ class ParallelVideoManager:
 
     @property
     def queue(self) -> IndexedVideoQueue:
+        """Indexed frame queue wrapper fed by the simulation solver."""
         return self._queue_wrapper
 
     def start(self) -> None:
@@ -498,10 +516,8 @@ class ParallelVideoManager:
 
         # Send sentinels to all workers
         for _ in range(self.num_workers):
-            try:
+            with contextlib.suppress(Exception):
                 self._raw_task_queue.put(None, timeout=2.0)
-            except Exception:
-                pass
 
         # Wait for workers to finish
         for p in self._workers:

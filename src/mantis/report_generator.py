@@ -1,21 +1,19 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """MANTIS simulation report and metadata generator.
 
@@ -23,6 +21,8 @@ Generates human-readable Org-mode documents and machine-readable CSV files
 documenting simulation parameters, biogeochemical reactions, rate laws,
 boundary conditions, fluxes, kinetic constants, and elemental mass balances.
 """
+
+from __future__ import annotations
 
 import math
 import re
@@ -443,7 +443,7 @@ def generate_simulation_report(
         r_name = r_entry.get("reaction_name", f"R{idx}")
         lims = r_entry.get("limiters", [])
         inhibs = r_entry.get("inhibitors", [])
-        lim_str = ", ".join(f"~{l}~" for l in lims) if lims else "None"
+        lim_str = ", ".join(f"~{lim}~" for lim in lims) if lims else "None"
         inhib_str = ", ".join(f"~{i}~" for i in inhibs) if inhibs else "None"
         bio_cfg = r_entry.get("bioenergetics")
         if isinstance(bio_cfg, dict):
@@ -627,7 +627,7 @@ def generate_simulation_report(
                 continue
             seen_processes.add(proc_name)
 
-            for f_key, f_val in iso_frac.items():
+            for _f_key, f_val in iso_frac.items():
                 alpha_val = None
                 if isinstance(f_val, (list, tuple)) and len(f_val) > 0:
                     alpha_ref = f_val[0]

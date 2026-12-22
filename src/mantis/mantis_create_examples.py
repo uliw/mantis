@@ -1,23 +1,23 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Copy bundled MANTIS examples into the current working directory."""
+
+from __future__ import annotations
 
 import argparse
 import importlib.resources as pkg_resources
@@ -42,7 +42,18 @@ def get_examples_source_path() -> Path:
 
     First checks the installed package directory via ``importlib.resources``.
     If not found (e.g. editable install without package-data build step),
-    falls back to searching repository root paths relative to the package.
+    falls back to searching repository root paths relative to the package,
+    and finally to ``Path.cwd() / "examples"``.
+
+    Returns
+    -------
+    Path
+        Path to the resolved examples directory.
+
+    Raises
+    ------
+    FileNotFoundError
+        If no examples directory is found in any of the candidate locations.
     """
     import mantis
 

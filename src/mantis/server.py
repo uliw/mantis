@@ -1,24 +1,25 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """IPC server and client for lock-step coupling of Mantis with external processes."""
 
+from __future__ import annotations
+
+import contextlib
 import json
 import math
 import socket
@@ -460,7 +461,7 @@ def validate_step_payload(
         raise ServerValidationError("invalid_dt", f"'dt' must be finite and > 0, got {dt_sec}.")
 
     parsed_values: list[Any] = []
-    for spec, raw_val in zip(input_specs, raw_values):
+    for spec, raw_val in zip(input_specs, raw_values, strict=False):
         if spec.kind == "param":
             parsed_values.append(_parse_param_value(raw_val, spec, num_cells=num_cells))
             continue
@@ -550,10 +551,8 @@ class MantisServer:
         """Close streams/sockets and remove the Unix socket file."""
         for handle in (self._wfile, self._rfile, self._conn, self._listen_sock):
             if handle is not None:
-                try:
+                with contextlib.suppress(OSError):
                     handle.close()
-                except OSError:
-                    pass
         self._wfile = None
         self._rfile = None
         self._conn = None
@@ -609,9 +608,11 @@ class MantisClient:
         return self
 
     def __enter__(self) -> MantisClient:
+        """Connect to the Mantis server socket and return ``self``."""
         return self.connect()
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        """Close the client socket connection on context exit."""
         self.close()
 
     def _request(self, payload: Any) -> dict[str, Any]:
@@ -664,10 +665,8 @@ class MantisClient:
         """Close open socket streams."""
         for handle in (self._wfile, self._rfile, self._sock):
             if handle is not None:
-                try:
+                with contextlib.suppress(OSError):
                     handle.close()
-                except OSError:
-                    pass
         self._wfile = None
         self._rfile = None
         self._sock = None

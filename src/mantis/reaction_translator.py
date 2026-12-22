@@ -1,23 +1,23 @@
-"""Mantis-RTM: A Python library for reaction-transport modeling
-
-Copyright (C), 2026 - Ulrich G. Wortmann
-
-This program is free software: you can redistribute it and/or modify
-it under the terms of the GNU General Public License as published by
-the Free Software Foundation, either version 3 of the License, or (at
-your option) any later version.
-
-This program is distributed in the hope that it will be useful, but
-WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-General Public License for more details.
-
-You should have received a copy of the GNU General Public License
-along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""
-from __future__ import annotations
+# Mantis-RTM: A Python library for reaction-transport modeling
+#
+# Copyright (C), 2026 - Ulrich G. Wortmann
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+#
+# This program is distributed in the hope that it will be useful, but
+# WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+# General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Canonical reaction parser, stoichiometric validator, and (DIC, TA) basis translator."""
+
+from __future__ import annotations
 
 import math
 import re
@@ -72,11 +72,17 @@ def _parse_coeff_value(raw_coeff: str, reaction_str: str) -> float:
 
 
 def parse_reaction_string(reaction_str: str) -> ParsedReactionString:
-    """Parse a reaction equation string into ``(reactants, products, is_reversible)``.
+    """Parse a reaction equation string into a ``ParsedReactionString``.
 
     Supports both ``->`` and reversible ``<->`` / ``<=>`` arrows, optional whitespace
     between coefficient and species (e.g. ``2 POC`` or ``2POC``), simple fractions
     (``1/2 O2``), and ionic charges (``SO4^2-``, ``H+``, ``HCO3-``, ``Fe2+``).
+
+    Returns
+    -------
+    ParsedReactionString
+        Dataclass with fields ``raw``, ``reactants``, ``products``, and
+        ``is_reversible``.
     """
     raw = reaction_str.strip()
     if "<->" in raw:
@@ -196,8 +202,8 @@ def _format_coeff(val: float) -> str:
     return f"{val:.6g}"
 
 
-def format_reaction_terms(terms: list[tuple[float, str]], arrow: str = "->") -> str:
-    """Format ``(reactants, products)`` style term pairs into a readable equation string."""
+def format_reaction_terms(terms: list[tuple[float, str]]) -> str:
+    """Format one side's ``(coeff, species)`` pairs into a ``" + "``-joined string."""
     parts = []
     for coeff, sp in terms:
         if abs(coeff - 1.0) < 1e-9:
@@ -216,6 +222,17 @@ class SpeciesChemicalTable:
         speciation_defs: dict[str, Any] | None = None,
         is_carbonate: bool = False,
     ) -> None:
+        """Initialize the chemical lookup table from species and speciation definitions.
+
+        Parameters
+        ----------
+        species_defs : dict[str, Any]
+            Normalized species definition mapping.
+        speciation_defs : dict[str, Any] or None, optional
+            Normalized speciation blocks used to register sub-species and aliases.
+        is_carbonate : bool, optional
+            If ``True``, enables built-in seawater carbonate species metadata.
+        """
         self.species_defs = species_defs
         self.speciation_defs = speciation_defs or {}
         self.is_carbonate = is_carbonate
@@ -288,9 +305,13 @@ class SpeciesChemicalTable:
                 parent_meta = self.species_defs.get(parent, {})
                 if isinstance(parent_meta, dict):
                     raw_f = parent_meta.get("formula")
-            if raw_f is None and "equilibrium_of" in meta and isinstance(meta["equilibrium_of"], str):
-                if sp_name in KNOWN_SUBSPECIES_FORMULAS:
-                    raw_f = KNOWN_SUBSPECIES_FORMULAS[sp_name]
+            if (
+                raw_f is None
+                and "equilibrium_of" in meta
+                and isinstance(meta["equilibrium_of"], str)
+                and sp_name in KNOWN_SUBSPECIES_FORMULAS
+            ):
+                raw_f = KNOWN_SUBSPECIES_FORMULAS[sp_name]
             if raw_f is None and sp_name in KNOWN_SUBSPECIES_FORMULAS:
                 raw_f = KNOWN_SUBSPECIES_FORMULAS[sp_name]
             if raw_f is None:
@@ -396,17 +417,20 @@ class SpeciesChemicalTable:
             if sp_name in acid_base_zero_sp:
                 z_sp = acid_base_zero_sp[sp_name]
                 z_chem = parsed_cache.get(z_sp)
-                if chem is not None and z_chem is not None:
-                    if _canonical_formula_key(chem) != _canonical_formula_key(z_chem):
-                        sub_names = sorted(
-                            s for s, sys_n in acid_base_sub_to_sys.items()
-                            if self.speciation_defs.get(sys_n, {}).get("primary") == sp_name
-                        )
-                        lumped_err = (
-                            f"Lumped acid-base pool '{sp_name}' (formula '{raw_f_str}') differs from its "
-                            f"zero-alkalinity species '{z_sp}' (formula '{z_chem.raw}'). "
-                            f"Write one of the explicit protonation forms {sub_names} in the canonical reaction."
-                        )
+                if (
+                    chem is not None
+                    and z_chem is not None
+                    and _canonical_formula_key(chem) != _canonical_formula_key(z_chem)
+                ):
+                    sub_names = sorted(
+                        s for s, sys_n in acid_base_sub_to_sys.items()
+                        if self.speciation_defs.get(sys_n, {}).get("primary") == sp_name
+                    )
+                    lumped_err = (
+                        f"Lumped acid-base pool '{sp_name}' (formula '{raw_f_str}') differs from its "
+                        f"zero-alkalinity species '{z_sp}' (formula '{z_chem.raw}'). "
+                        f"Write one of the explicit protonation forms {sub_names} in the canonical reaction."
+                    )
 
             aliases: tuple[str, ...] = ()
             if sp_name in BUILTIN_WATER_SPECIES:
@@ -631,9 +655,12 @@ def _charge_balance_hint(
     # 2. Check for species whose formula lacks explicit ionic charge (e.g. 'SO4', 'Fe2', 'Ca')
     uncharged_suspects: list[str] = []
     for _, inf in r_infos + p_infos:
-        if inf.formula is not None and not inf.formula.has_explicit_charge:
-            if inf.formula_str in ("SO4", "Fe2", "Ca", "HCO3", "CO3", "HS", "NO3", "NH4", "Fe", "Ca2"):
-                uncharged_suspects.append(f"{inf.name} (formula='{inf.formula_str}', charge=0)")
+        if (
+            inf.formula is not None
+            and not inf.formula.has_explicit_charge
+            and inf.formula_str in ("SO4", "Fe2", "Ca", "HCO3", "CO3", "HS", "NO3", "NH4", "Fe", "Ca2")
+        ):
+            uncharged_suspects.append(f"{inf.name} (formula='{inf.formula_str}', charge=0)")
     if uncharged_suspects:
         hints.append(
             "Hint: The following species have uncharged formulas: "
