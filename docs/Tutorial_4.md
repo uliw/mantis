@@ -79,9 +79,8 @@ Configures physical dimensions, numerical mesh, environmental conditions, transp
     -   **Format**: `[[start, stop, start_dz, stop_dz], ...]`
     -   **Context**: Defines piecewise grid domains with geometric or spline transitions.
     -   **When to set**: Critical for resolving thin, sharp reaction fronts (such as oxic/suboxic boundaries or the SMTZ) with sub-millimeter spacing while smoothly expanding cell size at depth to keep computation fast.
--   `max_depth` (str | float, default: `"1.0 m"`):
-    -   **Context**: Total sediment depth modeled.
-    -   **When to set**: Used when `grid_setup` is omitted to generate a standard default grid.
+-   `max_depth` (str | float, optional):
+    -   **Context**: Deprecated/ignored during `setup()`; unconditionally overwritten by `float(mesh.faceCoordinates[-1])` from `grid_setup` (whose default spans `0.5 m` via `[[0.0, 0.5, 0.0001, 0.01]]`). Use `grid_setup` to control domain depth.
 -   `display_length` (str | float, optional):
     -   **Context**: Depth window shown in summary plots and videos.
     -   **When to set**: Set when the computational column extends to 5 m to capture deep boundary effects, but the geochemical action of interest is concentrated in the top 20 cm.
@@ -98,23 +97,25 @@ Configures physical dimensions, numerical mesh, environmental conditions, transp
 -   `dt_max` (str | float, default: `"1 year"`):
     -   **Context**: Maximum cap on time-step expansion.
     -   **When to set**: Set smaller for dynamic, rapidly changing systems; relax to larger values (e.g., `"10 year"`) when marching toward deep diagenetic steady state.
+-   `max_steps` (int | None, default: `None`):
+    -   **Context**: Optional hard upper limit on total adaptive time steps.
 -   `dt_tolerance` / `steady_state_tolerance` (float, default: `1e-5`):
-    -   **Context**: Relative tolerance threshold used to determine whether the column has reached steady state, triggering early completion.
+    -   **Context**: Aliases setting the `dt`-independent spatial-L2 RMS rate-of-change threshold in `"(mol/m^3)/yr"` used to declare steady state and trigger early completion (adaptive step-size growth is controlled by Newton iteration counts, not `dt_tolerance`).
 
 
 #### Transport & Environment
 
--   `w` (str | float, default: `0.0`):
-    -   **Context**: Sediment burial accumulation rate (e.g., `"0.2 cm/yr"`). Advects solids downward and drives porewater advection.
+-   `w` (str | float | callable, default: `"0.2 cm/yr"`):
+    -   **Context**: Sediment burial accumulation rate (e.g., `"0.2 cm/yr"`) or time-dependent callable `w(t)` returning `m/s`. Advects solids downward and drives porewater advection.
     -   **When to set**: Always set for accumulating marine or lacustrine sediment columns.
 -   `advection` (str | float, default: `0.0`):
     -   **Context**: Additional porewater fluid advection velocity (e.g., `"10 cm/yr"` upwards in methane seep or cold vent systems).
     -   **When to set**: Essential for cold vents, groundwater discharge, or compaction-driven upward advection.
 -   `phi` (float | dict | callable | list | ndarray, default: `0.8`):
-    -   **Context**: Sediment porosity. May be a constant float, a `dict` defining an exponential compaction profile (keys: `"top"`, `"bottom"` / `"inf"`, and `"half_depth"` / `"z_half"` or `"decay"` / `"z_decay"`, which automatically calls [`compute_porosity_profile`](#org2d785c2)), a callable `phi(z)` accepting depth coordinates `z` [m], or a pre-computed `list` / `ndarray` matching the grid length. Note that passing a `list` or `ndarray` uses the values directly without calling `compute_porosity_profile`; Mantis provides [`compute_porosity_profile`](#org2d785c2) to compute exponential depth profiles directly.
+    -   **Context**: Sediment porosity. May be a constant float, a `dict` defining an exponential compaction profile (keys: `"top"`, `"bottom"` / `"inf"`, `"half_depth"` / `"z_half"` or `"decay"` / `"z_decay"`, plus optional `"compaction_mode"` in `{"steady", "prescribed", "age_coupled"}` and `"compaction_timescale"`; automatically calls [`compute_porosity_profile`](#org990f42f)), a callable `phi(z)` or time-dependent `phi(z, t)` accepting depth `z` [m] (and time `t` [s]), or a pre-computed `list` / `ndarray` matching the grid length. Note that passing a `list` or `ndarray` uses the values directly without calling `compute_porosity_profile`.
     -   **When to set**: Set based on core measurements. Porosity scales solute inventories and governs tortuosity corrections ($D_{\text{sed}} = D_0 / (1 - \ln \phi^2)$).
--   `temp` (float | list, required):
-    -   **Context**: Sediment temperature [°C]. Can be a constant or a two-element list `[T_top, T_bottom]` to impose a linear geothermal gradient. Must be explicitly set via `model.configure(...)` (Mantis exits with an error if omitted).
+-   `temp` (float | list | ndarray, required):
+    -   **Context**: Sediment temperature [°C]. Can be a constant, a two-element list `[T_top, T_bottom]` imposing a linear geothermal gradient, or a 1D array of length `grid_points`. Must be explicitly set via `model.configure(...)` (Mantis exits with an error if omitted).
     -   **When to set**: Required for every simulation; affects temperature-dependent molecular diffusion coefficients, seawater viscosity, and carbonate thermodynamics.
 -   `salinity` (float | str, required):
     -   **Context**: Bottom-water practical salinity in PSU (accepts strings like `"34.5 psu"`; use `0.0` for freshwater). Must be explicitly set via `model.configure(...)` or inside `speciation["carbonate_system"]["salinity"]` (Mantis exits with an error if omitted; standalone `diff_lib` helpers default to `0.0` PSU). Precedence: `model.configure(...)` > `speciation["carbonate_system"]["salinity"]`.
@@ -133,9 +134,16 @@ Configures physical dimensions, numerical mesh, environmental conditions, transp
 -   `bioirrigation` (dict):
     -   **Keys**: `"BI0"` (irrigation rate constant, e.g., `"182.6 /year"`), `"depth"`, `"attenuation"`, `"profile"`.
     -   **When to set**: Set when burrow-ventilating infauna pump bottom water into pore fluids, enhancing solute exchange independently of particle mixing.
--   `isotopes` (bool, default: `False`):
-    -   **Context**: Enables automatic synthesis and tracking of isotopic companions and fractionation matrices.
-    -   **When to set**: Set to `True` whenever modeling kinetic isotope systems (e.g., $^{34}\text{S}/^{32}\text{S}$, $^{13}\text{C}/^{12}\text{C}$).
+-   `species_resolved_diffusion` (bool, default: `True`):
+    -   **Context**: Enables species-resolved differential diffusion for lumped acid-base pools (e.g., `DIC`, `TA`, `H2S_tot`). Set to `False` for legacy single-diffusivity lumped transport.
+-   `isotopes` (bool, default: `True`):
+    -   **Context**: Enables automatic synthesis and tracking of isotopic companions and fractionation matrices when defined in `species.py`.
+-   `thermodynamics_file` (str | Path | None, default: `None`):
+    -   **Context**: Optional path to a custom thermodynamic database module overriding or extending Amend & Shock (2001) for bioenergetic reactions.
+-   `activity_model` (str, optional):
+    -   **Context**: Aqueous ionic activity model (`"ideal"`, `"davies"`, or `"b_dot"`; defaults to `"ideal"` at `salinity == 0` and `"b_dot"` for `salinity > 0`).
+-   `dG_atp` (float | str, optional):
+    -   **Context**: Model-wide default ATP synthesis energy threshold [kJ/mol] for Jin&ndash;Bethke bioenergetic reactions.
 
 
 #### Solver & Convergence
@@ -148,18 +156,46 @@ Configures physical dimensions, numerical mesh, environmental conditions, transp
     -   **Context**: Residual norm metric (`"linf"` for maximum cell error or `"wrms"` for weighted root-mean-square).
 -   `use_numerical_jacobian` (bool, default: `False`):
     -   **Context**: Fallback to finite-difference numerical Jacobian if analytical Jacobian derivation is skipped or disabled.
--   `check_reactant_coexistence` (bool, default: `False`):
-    -   **Context**: Diagnostic check verifying mutual exclusivity of incompatible chemical species (e.g., dissolved $\text{O}_2$ and $\text{H}_2\text{S}$).
+-   `blas_threads` (int | None, default: `None`):
+    -   **Context**: Maximum BLAS/LAPACK threads used during linear solves (`None` uses the automatic policy).
+-   `check_reactant_coexistence` (bool, default: `True`):
+    -   **Context**: Diagnostic check run after `model.run()` verifying mutual exclusivity of incompatible chemical species (e.g., dissolved $\ce{O2}$ and $\ce{H2S}$) and front resolution.
+-   `grid_diagnostics` (bool, default: `False`):
+    -   **Context**: Forces printing the post-simulation grid coarsening report from [`check_reactant_coexistence`](#org26d98a6) even when cell savings are <= 35%.
+-   `save_report` (bool, default: `True`):
+    -   **Context**: Automatically writes Org-mode, CSV, and text summary reports after `model.run()`.
+-   `report_dir` (str | Path | None, default: `None`):
+    -   **Context**: Output directory for automatically generated simulation reports (defaults to `<model_dir>/logs/`).
 
 
 #### Live Video Recording
 
--   `video_dt` (str | float | None, default: `None`):
+-   `video` / `video_dt` (str | float | None, default: `None`):
     -   **Context**: Frequency at which frames are rendered to an MP4 video (e.g., `"10 yr"`). Set to `None` to disable.
 -   `video_dpi` (int, default: `120`):
     -   **Context**: Video resolution DPI.
 -   `video_workers` (int | None, optional):
     -   **Context**: Worker process pool size for background video frame encoding.
+-   `video_queue_size` (int, default: `100`):
+    -   **Context**: Maximum number of buffered frames in the video queue.
+-   `video_resume_threshold` (int, default: `50`):
+    -   **Context**: Queue occupancy threshold at which consumer processes proactively wake waiting producers.
+
+
+#### Server / Lock-Step Coupling Mode
+
+-   `server_mode` (bool, default: `False`):
+    -   **Context**: Enables persistent Unix domain socket (`AF_UNIX`) IPC coupling (see [`MantisClient`](#org0fada1d) and Tutorial 2).
+-   `server_waits_for_steady_state` (bool, default: `False`):
+    -   **Context**: Spins up the column to steady state before entering the IPC request loop.
+-   `server_waits_for` (list of str, optional):
+    -   **Context**: Ordered input parameter specifications expected on every step (e.g., `"species.POC.bc_top"`, `"w"`, `"phi"`).
+-   `server_returns` (list of str | None, optional):
+    -   **Context**: Ordered output metrics returned after each step (e.g., `"top.flux.O2"`, `"bottom.flux.FeS"`).
+-   `server_socket` (str | None, optional):
+    -   **Context**: Filesystem path for the Unix domain socket.
+-   `server_timeout` (float | None, optional):
+    -   **Context**: Optional socket timeout in seconds.
 
 
 ### `model.run`
@@ -176,6 +212,27 @@ Executes the simulation until `t_end` or steady-state convergence, returning a `
     -   **Context**: Any parameter accepted by `model.configure` can be passed directly to `model.run` as an override without modifying previous configuration calls.
 
 
+### `model.DiageneticModelResult`
+
+Container returned by `model.run()` holding simulation state, parameters, diagnostics, and export helpers.
+
+-   **Attributes**:
+    -   `mp` (`data_container`): Master model parameter container.
+    -   `c` (`data_container`): Concentration state variables for each species.
+    -   `k` (`data_container`): Reaction rate constants and half-saturation parameters.
+    -   `species_list` (list of str): All model species (including diagnostic and speciated species).
+    -   `z` (numpy.ndarray): Cell-center depth coordinates [m].
+    -   `D_mol` (`data_container`): Molecular and bioturbation diffusion coefficient profiles [m<sup>2</sup>/s].
+    -   `diagenetic_reactions` (callable): Compiled reaction rate evaluation function.
+    -   `converged` (str): Completion indicator (`"Yes"` if `max_steps` was not reached, else `"No"`).
+    -   `step` (int): Total adaptive time steps completed.
+    -   `total_time` (float): Total simulated physical time [s].
+    -   `df` (pandas.DataFrame | None): Saved results DataFrame (populated after `save_csv()`).
+    -   `fqfn` (str | Path | None): Path to the saved CSV file.
+    -   `cpu_time` (float): Elapsed CPU time [s].
+    -   `wall_time` (float): Elapsed wall-clock time [s].
+
+
 ### `result.save_csv`
 
 Exports full depth-resolved numerical simulation results to a CSV table.
@@ -183,8 +240,8 @@ Exports full depth-resolved numerical simulation results to a CSV table.
     df, fqfn = result.save_csv()
 
 -   **Returns**:
-    -   `df` (pandas.DataFrame): DataFrame containing depth (`z`, in meters), porosity (`phi`), temperature (`T`), concentrations (`c_<species>` in $\text{mol/m}^3$), bulk reaction rates (`k_<reaction>` in $\text{mol/(m}^3\cdot\text{s)}$), and calculated isotopic delta values (e.g., `d34S_SO4` in mUr/‰).
-    -   `fqfn` (str): Fully qualified filesystem path to the saved CSV file (`<experiment>.csv`).
+    -   `df` (pandas.DataFrame): DataFrame containing depth (`z`, in meters), porosity (`phi`), burial velocity (`w`), concentrations (`c_<species>` in $\text{mol/m}^3$), net and process-specific reaction rates (`f_<species>`, `f_<key>` in $\text{mol/(m}^3\cdot\text{s)}$), diffusion coefficients (`D_<species>`, `D_bio`, etc.), calculated isotopic delta values (e.g., `d34S_SO4`, `d_SO4` in mUr), and carbonate diagnostics when active (`pH`, `c_CO3`, `c_HCO3`, `c_CO2`, `Omega_calcite`).
+    -   `fqfn` (Path): Fully qualified filesystem path to the saved CSV file (`<experiment>.csv`).
 -   **When to use**: Call to export data for post-processing in external tools, plotting with Seaborn/Matplotlib, or archive generation.
 
 
@@ -202,6 +259,21 @@ Saves the complete numerical state arrays to a compressed NumPy `.npz` archive.
 
 
 ### `result.save_report`
+
+Generates simulation documentation reports and publication-ready tables by delegating to [`generate_simulation_report`](#org582e77a).
+
+    report = result.save_report(
+        output_dir=None,
+        save_csv_tables=True,
+        save_org_file=True,
+        save_txt_summary=True,
+    )
+
+-   `output_dir` (str | Path | None, default: `None`): Output folder (defaults to `<model_dir>/logs/`).
+-   `save_csv_tables` (bool, default: `True`): Export individual CSV tables.
+-   `save_org_file` (bool, default: `True`): Export formatted Org-mode document with LaTeX equations.
+-   `save_txt_summary` (bool, default: `True`): Export plaintext summary.
+-   **Returns**: `dict` containing paths and DataFrames of the generated tables.
 
 
 ### `result.plot_summary()`
@@ -239,7 +311,7 @@ User-defined function placed in `kinetic_constants.py` that supplies rate consta
 
 Calculates bulk, phase-weighted isotopic delta values (e.g., total buried sulfur $\delta^{34}\text{S}$) across combined liquid and solid pools.
 
-    from mantis.diff_lib import get_total_delta
+    from mantis import get_total_delta
     
     d34S_burial = get_total_delta(
         result.c,
@@ -253,7 +325,7 @@ Calculates bulk, phase-weighted isotopic delta values (e.g., total buried sulfur
 -   `c`: Simulation concentration state container (`result.c`).
 -   `mp`: Model parameters container (`result.mp`).
 -   `species` (str | Sequence[str], default: `"SO4, H2S_tot, FeS"`): Comma-separated list or sequence of species to aggregate into the elemental isotope budget.
--   `isotope_standard` (str | float, default: look up in `mp.isotope_standards`): Element standard name (e.g., `"S"` for VCDT, `"C"` for VPDB) or direct reference ratio.
+-   `isotope_standard` (str | float | None, default: `"S"`): Element standard name (e.g., `"S"` for VCDT, `"C"` for VPDB) looked up in `mp.isotope_standards` / `mp`, or direct reference ratio. If `None`, defaults to `"S"`.
 -   `index` (int | None, default: `-1`): Spatial index where the budget is computed. `-1` evaluates burial at the bottom boundary; `0` evaluates influx at the surface; `None` computes across the entire depth column.
 -   **When to use**: Use to verify column-wide isotopic mass conservation or compute net isotopic signatures of buried sediments.
 
@@ -343,7 +415,7 @@ Configures subplots displaying rates of chemical transformations.
 
 ### `isotopes`
 
-Configures subplots displaying isotopic compositions ($&delta;$-values in mUr or ‰).
+Configures subplots displaying isotopic compositions ($\delta$-values in mUr).
 
     panel_isotopes = isotopes({
         "species": ["d34S_SO4", "d34S_H2S_tot", "d34S_FeS"],
@@ -354,7 +426,7 @@ Configures subplots displaying isotopic compositions ($&delta;$-values in mUr or
 -   `species` (list of str): Names of isotopic delta variables generated during simulation (e.g., `"d34S_SO4"`, `"d13C_DIC"`).
 -   `lim` (tuple, optional):
     -   2 elements `(min, max)`: Standard continuous axis limits.
-    -   4 elements `(min_lower, max_lower, min_upper, max_upper)`: Broken axis. In sulfur isotope systems where residual sulfate is enriched (+20‰) while biogenic sulfide and pyrite are depleted (-40‰), this cleanly excludes the large intermediate unpopulated zone.
+    -   4 elements `(min_lower, max_lower, min_upper, max_upper)`: Broken axis. In sulfur isotope systems where residual sulfate is enriched (+20 mUr) while biogenic sulfide and pyrite are depleted (-40 mUr), this cleanly excludes the large intermediate unpopulated zone.
 -   Multiple isotope systems: If species belonging to multiple isotope systems (e.g., $\delta^{34}\text{S}$ and $\delta^{13}\text{C}$) are included in a single panel, Mantis automatically places the first group on the primary axis and the second group on a twin right axis.
 
 
@@ -468,5 +540,133 @@ $$D_{\text{O}_2}(T, S, P, \phi) = \left(0.2604 + \frac{0.006383\,(T + 273.15)}{\
 -   `S` (float | array-like, default: `0.0`): Practical salinity in PSU (default `0.0`, freshwater).
 -   `P` (float | array-like, default: `1.0`): Total pressure in bar.
 -   **Returns**:
-    -   `float | np.ndarray`: Sediment molecular diffusion coefficient of dissolved $\text{O}_2$ in $\text{m}<sup>2</sup>/\text{s}$. Can be referenced directly via `"diff_coeff_function": "boudreau_o2"` in `species.py`.
+    -   `float | np.ndarray`: Sediment molecular diffusion coefficient of dissolved $\ce{O2}$ in $\text{m}^2/\text{s}$. Can be referenced directly via `"diff_coeff_function": "boudreau_o2"` in `species.py`.
+
+
+### `get_flux`
+
+Calculates the 1D vertical flux of a species (positive downward) at a specified depth or at the lower boundary, accounting for compaction velocities, mixed-phase partitioning, and species-resolved differential diffusion.
+
+    from mantis import get_flux
+    
+    j_so4 = get_flux("SO4", depth="10 cm", result=result, units="mmol/(m^2*yr)")
+
+-   `species` (str): Species name (e.g., `"SO4"`, `"Fe2_total"`, `"FeS"`).
+-   `depth` (float | str | None, default: `None`): Depth in meters or as a unit string; `None` evaluates flux at the lower boundary.
+-   `result` (`DiageneticModelResult` | None, optional): Convenience object supplying `mp`, `c`, `z`, `D_mol`, and `df`.
+-   `c`, `mp`, `z`, `D_mol`, `df` (optional): Individual containers when `result` is not passed.
+-   `units` (str | None, default: `None`): Optional output flux unit string (defaults to internal $\text{mol}/(\text{m}^2\cdot\text{s})$).
+-   **Returns**: `float` vertical flux.
+
+
+### `make_grid_from_sections`
+
+Builds a contiguous 1D non-uniform finite-volume mesh (`Mesh1D`) from piecewise `[start, stop, initial_dz, final_dz]` sections. Backs `model.configure(grid_setup=...)`.
+
+    from mantis import make_grid_from_sections
+    
+    mesh, z_centers = make_grid_from_sections(
+        [["0 cm", "2 cm", "0.1 mm", "0.1 mm"], ["2 cm", "50 cm", "0.1 mm", "1 cm"]],
+        smoothing="geometric",
+        smooth_discontinuities=True,
+        verbose=True,
+    )
+
+-   `sections` (list | tuple | ndarray): Contiguous `[start, stop, initial_dz, final_dz]` definitions (meters or unit strings).
+-   `smoothing` (str, default: `"geometric"`): `"geometric"` progression per section or `"spline"` monotonic PCHIP interpolation.
+-   `smooth_discontinuities` (bool, default: `True`): Smooths jumps where consecutive `final_dz != initial_dz`.
+-   `verbose` (bool, default: `True`): Prints total cell count summary.
+-   **Returns**: `(mesh, z_centers)` tuple.
+
+
+### `check_reactant_coexistence`
+
+Analyzes post-simulation concentration profiles for artificial numerical reactant co-existence and front resolution, and optionally prints grid coarsening recommendations via `recommend_grid_setup`.
+
+    from mantis import check_reactant_coexistence
+    
+    fronts = check_reactant_coexistence(
+        result.z,
+        result.c,
+        k=result.k,
+        D_mol=result.D_mol,
+        verbose=True,
+        force_grid_report=False,
+    )
+
+-   `mesh_or_z`: `Mesh1D`, 1D depth array `z` [m], or `(z, dz)` tuple.
+-   `c`: Concentration container or dict.
+-   `reaction_pairs` (list of dict | None, optional): Custom pairs to inspect (defaults to standard redox/precipitation pairs such as `H2S_tot+O2`, `fe2+O2`, `fe2+H2S_tot`, `Fe3+H2S_tot`, `CH4+SO4`).
+-   `k`, `D_mol` (optional): Rate constants and diffusion coefficient containers.
+-   `threshold_rel` (float, default: `0.05`): Relative rate-proxy threshold defining the active front.
+-   `min_cells_resolved` (int, default: `3`): Minimum cells required to span a front without warning.
+-   `verbose` (bool, default: `True`): Print diagnostics and warnings.
+-   `force_grid_report` (bool, default: `False`): Always invoke `recommend_grid_setup(..., force=True)` when active fronts are detected.
+-   **Returns**: `list[dict]` diagnostic report per active reaction front.
+
+
+### `generate_simulation_report`
+
+Standalone report generator invoked by [`result.save_report`](#org2622d93). Exports machine-readable CSV tables, a formatted Org-mode document with LaTeX equations, and a plaintext summary.
+
+    from mantis import generate_simulation_report
+    
+    report = generate_simulation_report(
+        result,
+        output_dir=None,
+        save_csv_tables=True,
+        save_org_file=True,
+        save_txt_summary=True,
+    )
+
+-   `result` (`DiageneticModelResult`): Completed simulation result object.
+-   `output_dir` (str | Path | None, default: `None`): Target directory (defaults to `<model_dir>/logs/`).
+-   `save_csv_tables` (bool, default: `True`): Export CSV tables.
+-   `save_org_file` (bool, default: `True`): Export Org-mode documentation report.
+-   `save_txt_summary` (bool, default: `True`): Export plaintext summary.
+-   **Returns**: `dict` mapping artifact names to generated paths and DataFrames.
+
+
+### `MantisClient`
+
+Minimal stdlib-only NDJSON client for lock-step IPC communication with a MANTIS server running over a Unix domain socket (`server_mode=True`).
+
+    from mantis import MantisClient
+    
+    with MantisClient("/tmp/mantis_server.sock", timeout=30.0, wait_timeout=10.0) as client:
+        info = client.handshake()
+        resp = client.step("2 yr", values=[3000.0])
+        state = client.get_state(species=["O2", "SO4"])
+        client.save_state("checkpoint.npz")
+        client.shutdown()
+
+-   `socket_path` (str | Path, default: `"/tmp/mantis_server.sock"`): Unix domain socket path.
+-   `timeout` (float | None, default: `None`): Per-operation socket timeout [s].
+-   `wait_timeout` (float, default: `0.0`): Optional startup wait polling for the socket file to appear [s].
+-   **Methods**: `connect()`, `handshake()`, `step(dt, values=(), *, raw_tuple=False)`, `get_state(species=None)`, `save_state(path=None)`, `shutdown()`, `close()`. Supports the Python context manager protocol (`with MantisClient(...) as client:`).
+
+
+## Exception Hierarchy
+
+All user-facing MANTIS exceptions inherit from `MantisError` and are exported directly from `mantis`. By default, uncaught `MantisError` instances print a clean banner message without a Python traceback (set `MANTIS_DEBUG=1` to force full tracebacks).
+
+    from mantis import (
+        MantisError,
+        InputFileError,
+        MissingDefinitionError,
+        ValidationError,
+        ReactionParseError,
+        UnitParseError,
+        FilePathError,
+        SolverError,
+    )
+
+-   `MantisError`: Base exception class for all user-facing MANTIS errors.
+-   `InputFileError` (inherits `MantisError, ValueError`): Invalid schema or malformed definitions in a user input file.
+-   `ValidationError` (inherits `InputFileError`): Chemical reaction, speciation, or model specification failed validation.
+-   `MissingDefinitionError` (inherits `ValidationError`): A referenced species, rate constant, limiter, or function is missing.
+-   `ReactionParseError` (inherits `MantisError, ValueError`): Failed to parse a reaction equation string or stoichiometry.
+-   `UnitParseError` (inherits `MantisError, ValueError`): Failed to parse or convert physical units.
+-   `FilePathError` (inherits `MantisError, FileNotFoundError`): A required input or data file was not found.
+-   `SolverError` (inherits `MantisError, RuntimeError`): The numerical solver failed to converge or hit an unrecoverable state.
 

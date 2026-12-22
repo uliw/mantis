@@ -12,12 +12,12 @@ Note: The video backend requires a working ffmpeg installation but ffmpeg will n
 
 ## conda
 
-Currently waiting on coda-forge
+Currently waiting on conda-forge
 
 
 ## Installing the examples
 
-    mantis_create_examples.py
+    mantis_create_examples
 
 
 # Running your first model
@@ -30,7 +30,7 @@ After creating the example directory, go to `./examples/start_here/basic_transpo
 A typical MANTIS project directory contains five primary configuration
 files, alongside the master run script:
 
-    ./basic_transport_reaction/
+    ./basic_transport_and_reaction/
     ├── species.py           <- Who lives in the sediment? (chemical species, phases, diffusion, BCs)
     ├── reactions.py         <- What reactions happen? (stoichiometry, kinetics, limiters)
     ├── kinetic_constants.py <- How fast do reactions happen? (rate constants, half-saturation values)
@@ -50,7 +50,6 @@ When you execute `python run_model.py`, MANTIS automatically detects these files
 The model definition is straightforward, importing the libraries an wrapping an `if __name__ == "__main__":` block, and then defining some basic parameters:
 
     from mantis import DiageneticModel
-    from mantis.diff_lib import get_total_delta
     
     if __name__ == "__main__":
         model = DiageneticModel(
@@ -85,6 +84,22 @@ The model definition is straightforward, importing the libraries an wrapping an 
         # result.save_state() optional 
     
         result.plot_summary()
+
+
+### Setting up a grid
+
+MANTIS constructs its 1D finite-volume mesh via `make_grid_from_sections` using the `grid_setup` list passed to `model.configure(...)`. Each entry specifies a contiguous depth interval as `[start, stop, start_dz, stop_dz]` (accepting floats in meters or unit strings such as `"10 cm"` or `"0.05 mm"`):
+
+-   **Uniform grid**: Provide a single section where `start_dz == stop_dz` (e.g., `[["0 cm", "100 cm", "2 mm", "2 mm"]]`).
+-   **Single graded grid**: Set `stop_dz > start_dz` to keep fine spacing near the sediment-water interface and expand geometrically at depth (e.g., `[["0 cm", "50 cm", "0.1 mm", "1 cm"]]`).
+-   **Reaction-zone refinement**: Chain multiple contiguous sections to place fine uniform resolution across steep redox or precipitation fronts (e.g., oxic/anoxic transition or SMTZ) and coarsen above/below:
+    
+        grid_setup=[
+            ["0 cm", "0.1 cm", "0.1 mm", "0.05 mm"],
+            ["0.1 cm", "4.0 cm", "0.05 mm", "0.05 mm"],
+            ["4.0 cm", "50 cm", "0.05 mm", "1.0 cm"],
+        ]
+-   **Resolution, accuracy, and time stepping**: Fine spacing reduces numerical dispersion and artificial reactant co-existence across sharp fronts, while excessive resolution increases cell count and can tighten adaptive time steps (`dt`). Use `check_reactant_coexistence` (enabled by default after `model.run()`) or `grid_diagnostics=True` to inspect front resolution and obtain automated coarsening recommendations.
 
 
 ### Defining the species that participate in the model
@@ -294,7 +309,7 @@ When the simulation completes or exports data (`<model_name>.csv`):
 -   Solutes (e.g., `c_SO4`, `c_O2`, `c_H2S_tot`) are in **$\text{mmol / L of porewater}$**.
 -   Solids (e.g., `c_FeS`, `c_Fe3`, `c_POC_slow`) are in **$\text{mmol / L of pure solid}$**.
 -   `f_<species>`: Net production/consumption reaction rates in **$\text{mol} / (\text{m}^3 \cdot \text{s})$**.
--   `d_<species>` and `d34S_<species>`: Isotope delta values (e.g., `d_SO4`, `d34S_SO4`, `d34S_FeS2`) in **$\text{milli Urey}$** ($\text{mUr}$, relative to reference standards such as VCDT or VPDB). Note 1 mUr = 1&permil;
+-   `d_<species>` and `d34S_<species>`: Isotope delta values (e.g., `d_SO4`, `d34S_SO4`, `d34S_FeS2`) in **$\text{milli Urey}$** ($\text{mUr}$, relative to reference standards such as VCDT or VPDB).
 -   `z`: Depth below sediment-water interface in **meters** ($\text{m}$).
 -   `phi` and `w`: Porosity (fraction, dimensionless) and burial velocity ($\text{m/s}$).
     

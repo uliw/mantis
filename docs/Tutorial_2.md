@@ -83,9 +83,9 @@ For `bioirrigation`, MANTIS always uses the exponential profile above, parameter
 
 ## Kinetic Isotope Effects
 
-To model isotope effects the main model script must set `isotopes=True`, the species file must define isotope species, and the reaction file must define isotope effects (you also need to update the plot file). A full example is available in the `examples/velde_et_al_2016/with_isotopes/` directory. The below snippets outline the basic steps. 
+To model isotope effects the main model script must set `isotopes=True`, the species file must define isotope species, and the reaction file must define isotope effects (you also need to update the plot file). A full example is available in the `examples/velde_2016/with_isotopes/` directory. The below snippets outline the basic steps. 
 
-In the species file we have to add basic information about the isotope system we are using, a boundary condition for the isotope ratio, and we need to define that sulfate will have $\ce{^{32}S}$  as isotope of the element S
+In the species file we have to add basic information about the isotope system we are using, a boundary condition for the isotope ratio, and we need to define that sulfate will have $\ce{^{32}S}$ as isotope of the element S
 
     isotope_standards: dict = {
         "d34S": {
@@ -126,7 +126,7 @@ Reactions without kinetic isotope effects do not need to be modified. If a react
             },
         },
 
-Since a species can have more than one isotope system (e.g., sulfate has sulfur and oxygen), we must explicitly state which isotopes participate in a reaction, and, in case they involve a kinetic isotope effect, include that as well. MANTIS automatically maps balanced carbonate products (`CO2`, `HCO3-`, `CO3^2-`) to `DIC` and derives their carbon isotope coupling (`"DIC": "DIC_C12"`). The below example is from `examples/velde_et_al_2016/with_isotopes_CaCO_dissolution`
+Since a species can have more than one isotope system (e.g., sulfate has sulfur and oxygen), we must explicitly state which isotopes participate in a reaction, and, in case they involve a kinetic isotope effect, include that as well. MANTIS automatically maps balanced carbonate products (`CO2`, `HCO3-`, `CO3^2-`) to `DIC` and derives their carbon isotope coupling (`"DIC": "DIC_C12"`). The below example is from `examples/velde_2016/with_isotopes_CaCO_dissolution`
 
     {
             "reaction_name": "sulfate_reduction_slow",
@@ -283,7 +283,7 @@ This dynamic partitioning has crucial physical consequences:
 
 ### Declaring Lumped Species in `species.py`
 
-The mantis solver handles fast sorption/desorption reactions natively (see, e.g., `examples/~velde_et_al_2016/fe2_explicit`, bit sometimes it can advantageous to declare a lumped species rather than explicitly modeling the instantaneous sorption/desorption reactions. Here is an example of defining a lumped ferrous iron pool ($\text{Fe}^{2+}_{\text{total}}$) on a porewater basis, along with its diagnostic dissolved and sorbed sub-species:
+The mantis solver handles fast sorption/desorption reactions natively, but sometimes it can be advantageous to declare a lumped species rather than explicitly modeling instantaneous sorption/desorption reactions. Here is an example of defining a lumped ferrous iron pool ($\text{Fe}^{2+}_{\text{total}}$) on a porewater basis, along with its diagnostic dissolved and sorbed sub-species:
 
     species = {
         # -------------------------------------------------------------------------
@@ -340,12 +340,12 @@ The mantis solver handles fast sorption/desorption reactions natively (see, e.g.
         },
     }
 
-In reaction equations (in `reactions.py`), you can use the diagnostic species in canonical charge-balanced form (e.g., `Fe2_liq + HS- <-> FeS + H+`) so that precipitation and dissolution respond specifically to the active free dissolved solute concentrations, while MANTIS conserves mass across the total lumped pool and projects proton/alkalinity effects automatically. The model code in `examples/velde_et_al_2016/no_isotopes/` contains an example of how to use this in a model. 
+In reaction equations (in `reactions.py`), you can use the diagnostic species in canonical charge-balanced form (e.g., `Fe2_liq + HS- <-> FeS + H+`) so that precipitation and dissolution respond specifically to the active free dissolved solute concentrations, while MANTIS conserves mass across the total lumped pool and projects proton/alkalinity effects automatically. The model code in `examples/velde_2016/no_isotopes/` contains an example of how to use this in a model. 
 
 
 ## Speciation and Equilibrium Isotope Effects
 
-Some species, e.g., H<sub>2</sub>S exist in different forms depending on pH ($\ce{H_{2}S <-> HS- + H+}$)  which may also include an equilibrium isotope effect. The below example shows the pH dependent speciation of H<sub>2</sub>S and the associated fractionation. The full code is in the species file in `examples/velde_et_al_2016/with_isotopes/` . Note that in this model, H<sub>2</sub>S is called `H2S_tot` 
+Some species, e.g., H<sub>2</sub>S exist in different forms depending on pH ($\ce{H_{2}S <-> HS- + H+}$)  which may also include an equilibrium isotope effect. The below example shows the pH dependent speciation of H<sub>2</sub>S and the associated fractionation. The full code is in the species file in `examples/velde_2016/with_isotopes/` . Note that in this model, H<sub>2</sub>S is called `H2S_tot` 
 
     speciation = {
         "sulfide_acid_base": {
@@ -525,7 +525,7 @@ If a model requires custom nonlinear saturation exponents or separate limiters (
         },
     ]
 
-A working example of full carbonate mineral diagenesis using canonical single-line `<->` equilibria is in `examples/Luff_and_Wallmann_2003` (and with C/S isotopes in `examples/velde_et_al_2016/with_isotopes_CaCO_dissolution`).
+A working example of full carbonate mineral diagenesis using canonical single-line `<->` equilibria is in `examples/Luff_and_Wallmann_2003` (and with C/S isotopes in `examples/velde_2016/with_isotopes_CaCO_dissolution`).
 
 
 # Time-Dependent Sedimentation Rates and Dynamic Compaction
@@ -542,9 +542,9 @@ MANTIS supports time-dependent sedimentation rates in two ways:
 
 When $\omega(t)$ changes, the porosity profile $\phi(z, t)$ can be treated under three different physical regimes controlled by `phi["compaction_mode"]`:
 
--   `"steady"` **(default)**: Assumes steady-state mechanical compaction ($\partial \phi / \partial t = 0$) in the SWI reference frame—appropriate when porewater drains freely and porosity is controlled primarily by overburden stress. Solid and porewater burial velocities adjust instantaneously throughout the column to conserve mass:
+-   `"steady"` **(default)**: Assumes steady-state mechanical compaction ($\partial \phi / \partial t = 0$) in the SWI reference frame—appropriate when porewater drains freely and porosity is controlled primarily by overburden stress. Interpreting $\omega(t)$ as the upper-boundary sedimentation rate at $z = 0$ ($\phi_0 = \phi[0]$), solid and porewater burial velocities adjust instantaneously throughout the column to conserve mass:
 
-$$ w_{\text{solid}}(z, t) = \omega(t) \frac{1 - \phi_\infty}{1 - \phi(z)}, \qquad w_{\text{pw}}(z, t) = \frac{\omega(t)\phi_\infty - v_{\text{adv}}\phi_0}{\phi(z)} $$
+$$ w_\infty = \omega(t) \frac{1 - \phi_0}{1 - \phi_\infty}, \qquad w_{\text{solid}}(z, t) = \omega(t) \frac{1 - \phi_0}{1 - \phi(z)}, \qquad w_{\text{pw}}(z, t) = \frac{\phi_\infty w_\infty - v_{\text{adv}}\phi_0}{\phi(z)} $$
 
 -   `"prescribed"`: Accepts a time-varying porosity callable `phi=lambda z, t: ...` (or live profile updates via server mode), computing $\partial \phi / \partial t = (\phi^{n+1} - \phi^n) / \Delta t$ at each step.
 -   `"age_coupled"`: Tracks transient mean sediment particle age $\tau(z, t)$ via an implicit advection-diffusion aging equation (including bioturbation $D_b$) and couples it to exponential compaction:

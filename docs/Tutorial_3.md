@@ -2,7 +2,7 @@
 
 # Examples
 
-Mantis comes with several example models. To install the example models, execute  `mantis_create_examples.py` which will create the examples directory in your current working directory. 
+Mantis comes with several example models. To install the example models, execute  `mantis_create_examples` which will create the examples directory in your current working directory. 
 
 
 ## Start here
@@ -44,7 +44,17 @@ The `chromatographic_fractionation` directory demonstrates chromatographic isoto
 
 ## Luff  and Wallmann 2003   Carbonate Precipitation
 
-This directory contains the Mantis implementation of the carbonate dissolution/precipitation model by Luff and Wallman 2003, &ldquo;Fluid Flow, Methane Fluxes, Carbonate Precipitation and Biogeochemical Turnover in Gas Hydrate-Bearing Sediments At Hydrate Ridge, Cascadia Margin: Numerical Modeling and Mass Balances&rdquo;,  <http://dx.doi.org/10.1016/S0016-7037(03)00127-3>. Implementing this model proved difficult, as Luff et al. did not publish data tables with their model results. Further, their results  represent a transient stage, rather than a steady state solution. We thus plotted the Mantis results against the measured interstitial water data as published by Luff and Wallmann. Visual comparison with Fig 2 in Luff and Wallman suggests, however, a good match for the $\ce{Ca^2+}$, $\ce{NH_4^+}$ , $\ce{PO4}$, and $\ce{SO4^2-}$ concentration profiles.   
+This directory contains the Mantis implementation of the carbonate dissolution/precipitation model by Luff and Wallman 2003, &ldquo;Fluid Flow, Methane Fluxes, Carbonate Precipitation and Biogeochemical Turnover in Gas Hydrate-Bearing Sediments At Hydrate Ridge, Cascadia Margin: Numerical Modeling and Mass Balances&rdquo;,  <http://dx.doi.org/10.1016/S0016-7037(03)00127-3>. Implementing this model proved difficult, as Luff et al. did not publish data tables with their model results. Further, their results  represent a transient stage, rather than a steady state solution. We thus plotted the Mantis results against the measured interstitial water data as published by Luff and Wallmann. Visual comparison with Fig 2 in Luff and Wallman suggests, however, a good match for the $\ce{Ca^2+}$, $\ce{NH_4+}$ , $\ce{PO4}$, and $\ce{SO4^2-}$ concentration profiles.   
 
 ![img](./luff_measured_vs_modeled.svg "Comparison of the interstitial water data reported by Luff and Wallmann 2003, and the Mantis results. Visual comparison with Fig. 2 in  Luff and Wallmann 2003 suggests that the Mantis matches the original modeled data quite well. Note that the interstitial water data is not in equilibrium and that the model represents an transient stage. See discussion in Luff and Wallmann 2003.")
+
+
+## Dale et al. (2008) Bioenergetic Model
+
+The `dale_2008` directory demonstrates MANTIS&rsquo;s native Jin&ndash;Bethke bioenergetic-kinetic reaction framework (see Tutorial 5), modeling coupled thermodynamic potential factors ($F_T$), activity corrections, and microbial energy thresholds in marine sediments.
+
+
+## Velde Server Mode (External Process Coupling)
+
+The `velde_with_server` directory provides a two-terminal lock-step coupling example using MANTIS&rsquo;s Unix domain socket IPC server and `MantisClient` (see Tutorial 2), driving time-varying organic carbon boundary fluxes and returning substep-averaged interfacial fluxes.
 
