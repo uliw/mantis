@@ -671,7 +671,7 @@ class DiageneticModel:
             * ``dt_min`` (float or str, default='1 minute'): Minimum allowable time step size before aborting.
             * ``dt_max`` (float or str, default='1 year'): Maximum ceiling on adaptive time step expansion.
             * ``dt_tolerance`` (float, default=1e-5): Error threshold controlling adaptive time step growth.
-            * ``steady_state_tolerance`` (float, default=1e-5): Convergence threshold to declare steady-state.
+            * ``steady_state_tolerance`` (float, default=1e-5): Spatial-L2 RMS rate-of-change threshold in ``(mol/m^3)/yr`` to declare steady-state (``dt``-independent, numerically equivalent to per-step spatial-L2 change at ``dt = 1 year``).
 
             **Transport & Environment**
             * ``temp`` (float or list, required): Sediment temperature in degrees Celsius (scalar or ``[T_top, T_bottom]``). Must be explicitly configured.
