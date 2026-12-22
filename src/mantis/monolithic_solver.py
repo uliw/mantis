@@ -66,6 +66,8 @@ from .solvers_numba import (
 )
 from .species_parser import get_l_mass
 
+SEC_PER_YEAR = 365.25 * 86400.0
+
 
 @dataclass
 class AdaptiveDT:
@@ -2001,6 +2003,7 @@ def run_non_steady_state_solver_monolithic(
     step = 0
     total_time = 0.0
     status = "Maximum steps or end time reached"
+    mp.steady_state_reached = False
     current_dt = dt_controller.dt
     wall_start_time = time.perf_counter()
     total_newton_iters = 0
@@ -2425,11 +2428,12 @@ def run_non_steady_state_solver_monolithic(
                 if stop_on_steady_state and pct >= next_milestone_pct:
                     next_milestone_pct += 10
 
-            # Grid-independent spatial L2 steady-state check
-            if stop_on_steady_state:
+            # Grid-independent, dt-independent spatial L2 steady-state check (in (mol/m^3)/yr)
+            if stop_on_steady_state and dt_used > 0.0:
                 dz_weights = (mono_system.vol / np.sum(mono_system.vol))[:, None]
-                rms_change_per_sp = np.sqrt(np.sum(((u_curr - u_old)**2) * dz_weights, axis=0))
-                rms_change = float(np.max(rms_change_per_sp))
+                rms_change_per_sp = np.sqrt(np.sum(((u_curr - u_old) ** 2) * dz_weights, axis=0))
+                rms_rate_per_sp = rms_change_per_sp * (SEC_PER_YEAR / dt_used)
+                rms_rate = float(np.max(rms_rate_per_sp))
 
                 steady_tol = getattr(mp, "steady_state_tolerance", None)
                 if steady_tol is None:
@@ -2437,8 +2441,11 @@ def run_non_steady_state_solver_monolithic(
                     if dt_tol is not None and dt_tol > 1e-11:
                         steady_tol = dt_tol
 
-                if steady_tol is not None and rms_change < steady_tol and step > 5:
-                    status = f"Steady State Met: rms_change {rms_change:.2e} < tolerance {steady_tol:.2e}"
+                if steady_tol is not None and steady_tol > 0.0 and rms_rate < steady_tol and step > 5:
+                    status = (
+                        f"Steady State Met: rms_rate {rms_rate:.2e} (mol/m^3)/yr "
+                        f"< tolerance {steady_tol:.2e}"
+                    )
                     print(f"\n[Solver] {status} at time={get_time_units(total_time):.2f~P} (step {step}).", flush=True)
                     steady_reached = True
                     break
@@ -2488,7 +2495,8 @@ def run_non_steady_state_solver_monolithic(
     try:
         with blas_thread_limit(effective_blas_threads):
             if not server_mode:
-                _advance_window(t_end, stop_on_steady_state=True)
+                steady_ok, _, _, _ = _advance_window(t_end, stop_on_steady_state=True)
+                mp.steady_state_reached = bool(steady_ok)
             else:
                 from .server import (
                     MantisServer,
@@ -2509,6 +2517,7 @@ def run_non_steady_state_solver_monolithic(
                     spinup_steady = False
                     if getattr(mp, "server_waits_for_steady_state", True):
                         spinup_steady, _, _, _ = _advance_window(t_end, stop_on_steady_state=True)
+                        mp.steady_state_reached = bool(spinup_steady)
                         if not spinup_steady:
                             print(
                                 f"[Server Warning] Spin-up reached t_end={get_time_units(t_end):.2f~P} "
