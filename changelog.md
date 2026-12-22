@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.4] - 2026-12-22
+
+### Added
+
+- **Documentation & Test Coverage (`docs/`, `tests/`)**:
+  - Added a grid configuration guide (`grid_setup`, geometric grading, reaction-zone refinement, and `grid_diagnostics`) to `Tutorial_1`, added `dale_2008` and `velde_with_server` sections to `Tutorial_3`, and expanded the `Tutorial_4` API reference (`DiageneticModelResult`, `MantisClient`, server/lock-step coupling options, `get_flux`, `make_grid_from_sections`, `check_reactant_coexistence`, `generate_simulation_report`, and the exception hierarchy).
+  - Added steady-state convergence tests (`tests/test_steady_state_convergence.py`) verifying time-step-independent steady-state detection and `mp.steady_state_reached` tracking across regular and server spin-up runs.
+
+### Changed
+
+- **Docstring Audit & Tutorial Synchronization (`src/mantis/`, `docs/`)**:
+  - Audited and updated module, class, and function docstrings and type annotations across all `src/mantis/` modules, including clarifying the rate-based definition of `steady_state_tolerance` in `model.py` and refining `get_total_delta` return typing in `diff_lib.py`.
+  - Synchronized `Tutorial_1`–`Tutorial_5` (`.org` and `.md`) with current CLI entry points (`mantis_create_examples`), example paths (`examples/velde_2016/`), surface-referenced compaction velocity equations, `mUr` isotope unit conventions, and math/chemical formula formatting.
+
+### Fixed
+
+- **Time-Step-Independent Steady-State Detection (`monolithic_solver.py`)**:
+  - Converted the monolithic solver's spatial-L2 steady-state check from an absolute per-step concentration change to a `dt`-independent RMS rate of change in `(mol/m^3)/yr`, preventing premature or delayed steady-state termination under adaptive time stepping.
+  - Initialized and updated `mp.steady_state_reached` consistently across both standard runs and `server_mode` spin-up, and updated convergence log messages to report rate units.
+- **Plotting Defaults, CLI Help & Code Cleanup (`plot_data_new.py`, `diff_lib.py`, `model.py`, `reaction_translator.py`, `monolithic_solver.py`)**:
+  - Standardized default isotope subplot y-axis units to `mUr` and updated `--layout` CLI help text to show the declarative `PLOT_LAYOUT` format in `plot_data_new.py`.
+  - Removed unused parameters (`equilibrium_reactions` in `diff_lib.save_data`, `plot_queue` in `DiageneticModel.setup`, `arrow` in `reaction_translator.format_reaction_terms`) and unused imports (`save_final_pdf` in `monolithic_solver.py`), and applied minor exception-chaining and warning `stacklevel` cleanups.
+
 ## [0.12.3] - 2026-12-21
 
 ### Added
