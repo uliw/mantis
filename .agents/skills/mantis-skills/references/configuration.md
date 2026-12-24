@@ -1,0 +1,218 @@
+# MANTIS Model Configuration Reference
+
+This reference summarizes the declarative schemas used across a MANTIS model
+project. Examples in this repository are the authoritative source:
+- `src/mantis/examples/start_here/basic_transport_and_reaction/` (minimal)
+- `src/mantis/examples/SimpleFe/` (solids, solutes, mixed pool, speciation, pH, comparison CSV)
+- `src/mantis/examples/velde_2016/with_isotopes/` (sulfur isotopes and fractionation)
+
+## 1. `species.py`
+
+### `species` Dictionary
+
+Each entry maps a unique species name to a configuration dict:
+
+| Key | Required | Description |
+| :--- | :---: | :--- |
+| `phase` | Yes | `"solid"`, `"liquid"`, or `"mixed"`. |
+| `basis` | For `"mixed"` | Usually `"porewater"`. |
+| `include` | Yes | `True` for primary transported PDE variables; `False` for diagnostic/non-transported species. |
+| `formula` | Yes | Chemical formula string (e.g., `"CH2O"`, `"FeOOH"`, `"SO4^2-"`, `"Fe^2+"`, `"H2S"`). |
+| `diff_coeff_function` | Solutes/mixed | `"diff_coeff"` (Boudreau 1997) or `"boudreau_o2"` (for O₂). |
+| `diffusion` | Solutes/mixed | `{"m0": float, "m1": float}` for `"diff_coeff"`, or `None` for solids and `"boudreau_o2"`. |
+| `bc_top` | Usually | Boundary condition dict at the SWI (see below). |
+| `bc_bot` | No | Canonical bottom BC dict (e.g., `{"Dirichlet": 68.0}`); defaults to zero-gradient Neumann. (`bc_bottom` is accepted as an alias.) |
+| `init` | No | Initial profile: scalar (`0.0`) or callable (`lambda z: ...`). Overrides `prefill`. |
+| `prefill` | No | `True` to initialize the full column from `bc_top` (default `False`). |
+| `isotopes` | No | `{"<companion_name>": "<element>"}` (e.g., `{"SO4_S32": "S"}`). |
+
+Common `bc_top` forms:
+- `{"Dirichlet": 28.0}` — fixed concentration in `mol/m^3` (`mmol/L`).
+- `{"Dirichlet": 28.0, "dbl": "0.05 cm"}` — Dirichlet with diffusive boundary layer.
+- `{"Dirichlet": "5.4574e-5 mmol/l"}` — Pint unit string.
+- `{"Dirichlet": 28.235728, "d34S": 21}` — Dirichlet with isotopic composition (in `mUr`).
+- `{"Robin": "0.31 mmol/(cm^2 * yr)"}` — fixed surface flux (typical for solids).
+- `{"Neumann": 0.0}` — zero-flux/gradient boundary.
+
+### `speciation` Dictionary (Optional)
+
+Declares algebraic equilibrium partitioning coupled to the primary species:
+
+1. **Carbonate system** (`"type": "carbonate_system"`):
+   ```python
+   "carbonate_system": {
+       "type": "carbonate_system",
+       "bc_top": {"DIC": 2.345, "pH": 7.59},
+       "pressure": 50.0,     # bar
+       "salinity": 35.0,     # PSU
+       "ph_scale": "free",
+   }
+   ```
+2. **Mixed-phase complexation / adsorption** (`"type": "complexation"`):
+   ```python
+   "fe2_speciation": {
+       "type": "complexation",
+       "primary": "Fe2_total",
+       "constants": {"KFe_ads": 0.001, "beta_Cl": 0.4292},
+       "species": {
+           "Fe2_dis": {
+               "phase": "liquid",
+               "formula": "Fe^2+",
+               "fraction": "1.0 / (1.0 + KFe_ads * POC * dstopw)",
+           },
+           "Fe2_liq": {
+               "phase": "liquid",
+               "formula": "Fe^2+",
+               "fraction": "1.0 / ((1.0 + KFe_ads * POC * dstopw) * (1.0 + beta_Cl))",
+           },
+       },
+   }
+   ```
+3. **Acid-base speciation** (`"type": "acid_base"`):
+   ```python
+   "sulfide_acid_base": {
+       "type": "acid_base",
+       "primary": "H2S_tot",
+       "constants": {"pKa1": 6.8912},
+       "species": {
+           "HS": {"formula": "HS-", "fraction": "Ka1 / (Hplus + Ka1)", "include_in_TA": 1.0},
+           "H2S": {"formula": "H2S", "fraction": "Hplus / (Hplus + Ka1)"},
+       },
+   }
+   ```
+
+4. **Mixed-phase partitioning** (`"type": "partition"`):
+   ```python
+   "fe2_partitioning": {
+       "type": "partition",
+       "primary": "Fe2_total",
+       "fractions": {
+           "dissolved": "1.0 / (1.0 + ((1.0 - phi) / phi) * k.Fe2_p_eq)",
+           "sorbed": "(((1.0 - phi) / phi) * k.Fe2_p_eq) / (1.0 + ((1.0 - phi) / phi) * k.Fe2_p_eq)",
+       },
+       "species": {
+           "Fe2_liq": {"phase": "liquid", "alias_of": "Fe2_total.dissolved"},
+           "Fe2_sorbed": {"phase": "solid", "alias_of": "Fe2_total.sorbed"},
+       },
+   }
+   ```
+   Tip: Inside speciation expressions (`"fraction"` or `"fractions"`):
+   - Any key in `"constants"` starting with `"pK"` (e.g., `"pKa1"`, `"pKB"`, `"pKx"`) is **automatically converted** to `K* = 10.0 ** (-v)` (dropping the leading `"p"`).
+   - `Hplus` is in **`mol/L`** (`10.0 ** (-pH)`), matching `K*` (note: this differs from `c.Hplus` / reversible `<->` `k_Hplus`, which are in `mol/m^3`).
+   - Kinetic constants from `kinetic_constants.py` are available via `k.<name>` (e.g., `k.Fe2_p_eq`). `phi`, `dstopw`, `pH`, and live species concentrations are also available.
+
+   **Choosing `speciation` vs. fast forward/reverse kinetics:** All four `speciation` types (`carbonate_system`, `complexation`, `acid_base`, `partition`) partition a **single** primary pool (fractions sum to 1). They cannot gate formation on a second finite reactant (such as solid `SO`), deplete that second pool, or track multi-atom stoichiometry/isotopes from two distinct pools (e.g., `S_n = S2^2-` from `HS- + SO`). For coupled two-pool fast equilibria with distinct isotopes, use a **fast forward/reverse pair of irreversible `->` reactions** tuned to `k_f / k_b = K_eq` instead of algebraic `speciation`.
+
+### `isotope_standards` Dictionary (Optional)
+
+```python
+isotope_standards: dict = {
+    "d34S": {
+        "element": "S",
+        "standard": "VCDT",
+        "ratio": 0.044162589,
+        "unit": "mUr",
+    },
+}
+```
+
+## 2. `reactions.py`
+
+### `limiters` Dictionary
+
+Define base implicit limiters as `1.0 / (c.<species> + K_<name>)`:
+
+```python
+limiters = {
+    "FeOOH": "1.0 / (np.maximum(c.FeOOH, 0.0) + K_FeOOH)",
+    "SO4": "1.0 / (c.SO4 + K_SO4)",
+}
+```
+
+MANTIS automatically derives:
+- **Monod limitation** (`"limiters": ["SO4"]`): `C / (C + K)`
+- **Inhibition** (`"inhibitors": ["FeOOH"]`): `K / (C + K)`
+
+### `reactions` List
+
+| Key | Required | Description |
+| :--- | :---: | :--- |
+| `reaction_name` | Yes | Unique identifier for logging and reports. |
+| `reaction` | Yes | Stoichiometric equation string (`->` or `<->`). |
+| `k_value_name` | Yes | Constant name string, or dict `{"precipitation": ..., "dissolution": ..., "equilibrium": ...}` for `<->` mineral precipitation/dissolution (see below). |
+| `ref_species` | No | Species to which the kinetic rate constant is normalized. |
+| `reaction_order` | No | Override inferred reaction order (alias: `order`, e.g., `0` for zeroth-order or `1`/`2`). |
+| `limiters` | No | List (or dict) of limiter names from `limiters`. |
+| `inhibitors` | No | List of inhibitor names from `limiters`. |
+| `isotope_fractionation` | No | e.g., `{"SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]}` (limiter optional: `["alpha"]` or `"alpha"`). Applies to irreversible `->` reactions only. |
+
+**`H+` on the LHS of irreversible `->` reactions:** Unless `Hplus` is explicitly declared with `include: True`, water species (`H+`, `OH-`, `H2O`) are marked `is_balance_only = True` in `reaction_translator.py` and excluded from `kinetic_reactants`. Thus `H+` is used for H/charge/alkalinity balance only and is **not** multiplied into the kinetic rate law — so a reaction like `S_n + H+ -> HS- + SO` is pseudo-first-order in `S_n` (rate constant units `1/s` or `1/yr`, not `m^3/(mol*s)`).
+
+### Reversible `<->` Reactions (Mineral Saturation Only)
+
+MANTIS's `<->` generator is built strictly for **mineral precipitation/dissolution** (`solute(s) <-> solid mineral`):
+- `k_value_name` dict keys are strictly `"precipitation"`, `"dissolution"`, and `"equilibrium"` (not `"forward"` / `"backward"`).
+- Saturation state is `omega = prod(reactant_pw ** coeff) / (k_Hplus ** h_denom_power * k_sp)`, where `h_denom_power = sum(prod H+) - sum(react H+)`. The product mineral is treated as a pure solid (activity = 1) and is **not** included in `omega`.
+- **Non-mineral reversible reactions** (e.g., `HS- + SO <-> S_n + H+`) must be written as a **pair of irreversible `->` reactions** (forward + reverse), not `<->`.
+- **`H+` source:** Uses live `c.Hplus` if `TA`, `DIC`, and `Hplus` are all present; otherwise falls back to `k_val.Hplus` → `mp.Hplus` → `10**(-pH) * 1000.0` (`mol/m^3`).
+- **Units:** `k_isp` in `mol/(m^3 * s)` (or `yr`), `k_isd` in `1/s` (or `yr`), `k_sp` matching `IAP / [H+]**h_denom_power`.
+
+## 3. `kinetic_constants.py`
+
+All values in `kinetic_constants: dict` are converted to SI (`m`, `s`, `mol`) via Pint.
+**Always add an inline comment with a citation** (author, year, table/equation, and any unit conversion; explicitly mark values as placeholder/assumed if no source exists) for every kinetic, half-saturation, equilibrium, and fractionation constant.
+
+Common unit conversions from literature / SedTrace:
+- `1 yr` = `365.25 * 86400 s`
+- `1 mmol/L` = `1 mol/m^3` = `1 mM`
+- `1 mmol/cm^3` = `1000 mol/m^3`
+- `1 mmol/(cm^2 * yr)` = `10 mol/(m^2 * yr)`
+- `1 (mmol/cm^3)^-1 yr^-1` = `0.001 m^3/(mol * yr)`
+
+## 4. `model.configure(...)` Key Options
+
+From `src/mantis/model.py`:
+
+- **Grid:** `grid_setup=[[start, stop, start_dz, stop_dz], ...]`, `display_length`
+- **Time:** `t_end` (default `"1 kyr"`), `max_steps`, `dt_init` (`"1 day"`), `dt_min` (`"1 minute"`), `dt_max` (`"1 year"`), `steady_state_tolerance` / `dt_tolerance` (`1e-5` `(mol/m^3)/yr`)
+- **Environment (required):** `temp` (scalar, `[T_top, T_bottom]`, or 1D array in °C), `salinity` (PSU), `pressure` (bar or unit string)
+- **Transport:** `w` (burial velocity, default `"0.2 cm/yr"`), `advection`, `phi` (scalar, dict with `top`/`bottom`/`decay`/`half_depth`, or callable), `diffusive_boundary_layer` / `dbl`, `bioturbation` (dict: `BT0`, `profile`, `attenuation`/`depth`, `solutes`), `bioirrigation` (dict: `BI0`, `profile`, `attenuation`/`depth`), `species_resolved_diffusion` (`True`), `bc_overrides`
+- **Chemistry & Solver:** `pH`, `carbonate_equilibrium_chemistry`, `isotopes` (`True`), `delta_threshold_liquid`, `delta_threshold_solid`, `thermodynamics_file`, `activity_model` (`"ideal"`, `"davies"`, `"b_dot"`), `dG_atp`, `state_data` (`.npz` restart path), `solver` (`"monolithic"`), `use_numerical_jacobian` (`False`), `newton_tol` (`1e-3`), `newton_norm` (`"linf"` or `"wrms"`), `max_newton_iters` (`12`), `newton_target_optimal` (`4`)
+
+## 5. `plot_layout.py` & Plot Output
+
+Available declarative panel helpers in the layout namespace:
+- `liquid_species({...})` — options: `scale` (`"lin"`/`"log"`), `species` (list), `lim`, `units` (e.g., `"mmol/l"`, `"umol/l"`, `"nmol/l"`), `position` (`"left"`/`"right"`)
+- `solid_species([...])` — list of dicts with `scale`, `units` (e.g., `"wt%"`), `relative_to` (e.g., `"Fe"`, `"C"`), `species`, `lim`
+- `reaction_rates({"species": [...]})` — matches reactions consuming/producing the named species (primary PDE species are guaranteed; check generated `f_r_*` columns in CSV when plotting sub-species)
+- `isotopes({"species": [...]})` (or dict `isotopes = {"species": [...]}`) — renders isotope delta profiles (in `mUr`) for species with companion isotopes (check generated CSV columns for speciation sub-species)
+- `plot_panels = [[...], [...]]`
+- Optional `z_scale` (`"lin"`/`"log"`), `z_lim`, `colormap`, `colormap_override`
+- Optional reference overlay: `comparison_data = "data.csv"` and `species_mapping = {"mantis_col": ["csv_col", "src_unit", "display_unit"]}`
+
+### Saving Outputs (`result` Methods)
+
+- `df, fqfn = result.save_csv()` — writes concentrations, fluxes, reaction rates, diffusivities, `phi`, `w`, and `pH` (when active) to `<plot_name>.csv`.
+- `result.save_state(filepath=None)` — writes full state arrays to `<plot_name>_state.npz` (usable for restarting via `state_data=...`).
+- `result.plot_summary(layout_file=None, outfile=None)` — renders the declarative layout to `<plot_name>.pdf` by default, or `.svg`/`.png` if specified in `outfile`.
+- `display_length` in `model.configure(...)` (or `--display-length <length>`) sets the plotted column depth for both video frames and PDF summaries.
+
+## 6. Video Generation
+
+Requires `ffmpeg` to be installed and available on `PATH`.
+
+Enable in `model.configure(...)` or via CLI flags (requires `model.parse_cli_args()`):
+
+| Config Key | CLI Flag | Default | Description |
+| :--- | :--- | :---: | :--- |
+| `video` / `video_dt` | `--video <interval>` | `None` | Frame interval with units (e.g., `"10 yr"`, `"1 year"`, or `"none"` to disable). |
+| `video_dpi` | `--video-dpi <int>` | `120` | Output resolution (DPI) for rendered video frames. |
+| `video_workers` | `--video-workers <int>` | `None` | Background worker count for rendering frames. |
+| `video_queue_size` | `--video-queue-size <int>` | `100` | Maximum buffered frames in the render queue. |
+| `video_resume_threshold` | `--video-resume-threshold <int>` | `50` | Queue occupancy threshold at which producers resume. |
+| `display_length` | `--display-length <length>` | full depth | Vertical column depth shown in video frames and PDF summaries. |
+
+Example:
+```bash
+python run_model.py --video "10 year" --video-dpi 150
+```
