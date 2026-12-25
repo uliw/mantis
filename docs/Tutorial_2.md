@@ -605,3 +605,68 @@ The driver communicates using newline-delimited JSON (NDJSON, one UTF-8 JSON mes
 
 For Python drivers, MANTIS provides the lightweight `MantisClient` helper (`from mantis import MantisClient`). A full two-terminal working example (driving $\ce{CH2O}$ delivery with a 1000-year sinusoidal cycle at $\Delta t = 2\text{ yr}$) is provided in `examples/velde_with_server/`.
 
+
+# Reversible Equilibrium Reactions (`reversible_equilibrium`)
+
+MANTIS provides three distinct ways to model fast chemical equilibria. Choose the one that matches your stoichiometry:
+
+-   **Algebraic `speciation`** (in `species.py`): Best for partitioning a **single** primary pool whose sub-species fractions sum to 1 (e.g., carbonate system, sulfide $\ce{H2S}/\ce{HS-}$, linear sorption/complexation). It cannot gate formation on a second finite reactant or track isotopes across two distinct pools.
+-   **Mineral `reversible_saturation`** (in `reactions.py`, using `{"precipitation", "dissolution", "equilibrium"}`): Built strictly for mineral precipitation/dissolution ($\ce{solute(s) <-> solid\ mineral}$) driven by saturation state $\Omega = \text{IAP} / K_{sp}$.
+-   **General `reversible_equilibrium`** (in `reactions.py`): Built for coupled, finite-pool reversible equilibria—including heterogeneous aqueous-solid equilibria such as polysulfide formation ($\ce{HS- + S^0 <-> S2^{2-} + H+}$)—that previously required fragile, hand-tuned forward/reverse `->` pairs.
+
+
+## Why `reversible_equilibrium` Solves the Three Pitfalls of Manual Pairs
+
+1.  **Unified phase basis (no `dstopw` mismatch):** In a manual forward/reverse pair where only one side contains a solid (e.g., forward $\ce{HS- + S^0 -> S2^{2-} + H+}$ with `has_solid=True` vs. reverse $\ce{S2^{2-} + H+ -> HS- + S^0}$ with `has_solid=False`), MANTIS multiplies the forward rate by $(1 - \phi)$ and the reverse rate by $\phi$, shifting the equilibrium ratio by $(1 - \phi)/\phi$. A `reversible_equilibrium` reaction evaluates both directions in porewater units and applies the same bulk porosity factor $\phi$ (or $1 - \phi$ only for all-solid reactions), so $\phi(z)$ cancels identically at equilibrium at every depth.
+2.  **Unit solid activity with smooth depletion shutoff:** With the default `"solid_activity": "unit"`, pure solids are excluded from mass-action concentration products and instead gate their direction with a smooth Monod switch:
+
+$$ \theta_s = \frac{\max(C_s, 0)}{\max(C_s, 0) + K_s} $$
+When $C_s \gg K_s$, $\theta_s \approx 1$ so equilibrium depends only on the aqueous activities (e.g., $[\ce{S2^{2-}}]/[\ce{HS-}] = 10^{\text{pH} - \text{p}K_x}$, independent of $[\ce{S^0}]$). As $C_s \to 0$, the forward rate shuts off smoothly to prevent negative solid concentrations while the reverse direction remains active. Set `"solid_activity": "mass_action"` if you want explicit solid-concentration dependence.
+
+1.  **Eigenvalue-bounded relaxation rate (no stiffness spikes):** In Mode A, you provide a single relaxation rate constant $k_{\text{eq}}$ alongside the thermodynamic constant ($\text{p}K_{\text{eq}}$ or $K_{\text{eq}}$). When the non-$\ce{H+}$ aqueous order is symmetric, MANTIS splits $k_{\text{eq}}$ as:
+
+$$ k_f = k_{\text{eq}} \frac{K_{\text{eff}}}{1 + K_{\text{eff}}}, \qquad k_b = k_{\text{eq}} \frac{1}{1 + K_{\text{eff}}} $$
+guaranteeing $k_f / k_b = K_{\text{eff}}$ exactly while keeping the relaxation eigenvalue bounded at $-(k_f + k_b) = -k_{\text{eq}}$ across all pH values.
+
+
+## Mode A (Thermodynamic `pK_eq` or `K_eq`) vs. Mode B (`forward` / `backward`)
+
+-   **Mode A** (`{"rate": ..., "pK_eq": ...}` or `{"rate": ..., "K_eq": ...}`): Recommended for published thermodynamic equilibria.
+    -   `"pK_eq"` is dimensionless in the molarity ($\text{mol/L}$) standard state. MANTIS converts it automatically to SI porewater units ($\text{mol/m}^3$) using $K_{\text{eq,SI}} = 10^{-\text{p}K_{\text{eq}}} \cdot 1000^{\Delta \nu_{\text{aq}}}$ (including $\ce{H+}$ in $\Delta \nu_{\text{aq}}$).
+    -   `"K_eq"` is expected directly in SI porewater units ($(\text{mol/m}^3)^{\Delta \nu_{\text{aq}}}$); use a Pint unit string in `kinetic_constants.py` (e.g., `"1e-9 mol/L"`) for automatic conversion.
+    -   Choose `"rate"` roughly 10–100× faster than competing sinks (e.g., pyritization, diffusion, burial) to maintain pseudo-equilibrium without excessive Jacobian stiffness.
+-   **Mode B** (`{"forward": ..., "backward": ...}`): Use when you have published forward and reverse kinetic rate constants and still want unified porosity scaling, optional unit solid activity, an exact analytical Jacobian, and bidirectional isotope coupling.
+
+
+## Worked Example: Polysulfide Equilibrium with Sulfur Isotopes
+
+In `kinetic_constants.py`:
+
+    kinetic_constants = {
+        "k_ps_eq": "10 /yr",          # Relaxation rate (~10-100x faster than competing sinks)
+        "pKx_ps": 9.0,                # pK in mol/L standard state (HS- + S0 <-> S2^2- + H+)
+        "K_SO_eq": "1e-3 mol/m^3",    # Smooth depletion switch threshold for solid S0
+    }
+
+In `reactions.py`:
+
+    reactions = [
+        {
+            "reaction_name": "polysulfide_equilibrium",
+            "type": "reversible_equilibrium",
+            "reaction": "HS + SO <-> S_n + H+",
+            "k_value_name": {"rate": "k_ps_eq", "pK_eq": "pKx_ps"},
+            "solid_activity": "unit",             # Default; or "mass_action"
+            "solid_half_sat": {"SO": "K_SO_eq"},  # Optional; defaults to 1e-6 mol/m^3
+            # Optional symmetric limiters / inhibitors applied to both directions:
+            # "limiters": [...],
+            # "inhibitors": [...],
+        },
+    ]
+
+Notes:
+
+-   **Automatic classification:** Any `<->` (or `<=>`) reaction whose `k_value_name` dict uses keys from `{"rate", "pK_eq", "K_eq", "forward", "backward"}` is automatically classified as `reversible_equilibrium` even if `"type"` is omitted.
+-   **Dynamic pH coupling:** When the carbonate system is active, `reversible_equilibrium` reads live porewater `c.Hplus` (in $\text{mol/m}^3$) and includes the analytical $\text{TA}/\text{DIC}$ derivatives in ~compute<sub>chemical</sub><sub>jacobian</sub>~—so it uses the fast analytical Jacobian by default rather than falling back to numerical differencing.
+-   **Bidirectional isotope exchange:** Forward and reverse fluxes are emitted separately on the same $\phi$ basis, so multi-pool reactants ($\ce{HS- + S^0 -> S2^{2-}}$) and multi-atom reverse splits ($\ce{S2^{2-} -> HS- + S^0}$, 50/50 per S atom) conserve both total $\ce{S}$ and $\ce{^{32}S}$ identically (with isotope deltas reported in `mUr`).
+
