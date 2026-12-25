@@ -62,7 +62,7 @@ normalization (`ref_species`), and kinetic/thermodynamic constants using the
 checklist and conversion tables in [paper_to_model.md](./references/paper_to_model.md).
 Choose the matching kinetic approach:
 - **Mass-action / Monod + inhibition** for standard redox diagenesis.
-- **Reversible `<->` saturation kinetics** for mineral precipitation/dissolution (`reversible_saturation`).
+- **Reversible `<->` saturation kinetics** (`reversible_saturation`) for liquid–solid mineral precipitation/dissolution (e.g., `Fe2_liq + HS- <-> FeS + H+`, `Ca^2+ + CO3^2- <-> Calcite`).
 - **Reversible `<->` equilibrium kinetics** (`reversible_equilibrium`) for coupled finite-pool equilibria (e.g., `HS- + S^0 <-> S2^2- + H+`) with unified porosity basis, unit solid activity switch, and eigenvalue-bounded relaxation rate.
 - **Jin-Bethke bioenergetic kinetics** (`"bioenergetics": {"chi": ..., "dG_min": ...}` plus `thermodynamics_file` and `activity_model`) for energy-limited microbial networks.
 
@@ -100,7 +100,8 @@ Declare `limiters` (dict) and `reactions` (list of dicts):
 - Write base implicit limiters as `"NAME": "1.0 / (c.SPECIES + K_SPECIES)"`. MANTIS automatically derives Monod limitation (`C / (C + K)`) when referenced in `"limiters": ["NAME"]` and inhibition (`K / (C + K)`) when referenced in `"inhibitors": ["NAME"]`.
 - Each reaction dict requires `"reaction_name"`, `"reaction"` (stoichiometric string using `->` for irreversible or `<->` for reversible), and `"k_value_name"`.
 - For kinetic reactions, optionally specify `"ref_species"` (the species to which the rate constant is normalized).
-- For reversible precipitation/dissolution reactions, pass a dict for `"k_value_name"` with keys `"precipitation"`, `"dissolution"`, and `"equilibrium"`.
+- For reversible liquid–solid mineral precipitation/dissolution (`reversible_saturation`), pass a dict for `"k_value_name"` with keys `"precipitation"`, `"dissolution"`, and `"equilibrium"`.
+- For general reversible equilibria (`reversible_equilibrium`, including heterogeneous `pK_x` equilibria such as `HS- + S^0 <-> S2^2- + H+`), pass a dict for `"k_value_name"` with `{"rate": ..., "pK_eq": ...}` (or `"K_eq"`), or `{"forward": ..., "backward": ...}`, plus optional `"solid_activity": "unit"` (default) and `"solid_half_sat"`. See [configuration.md](./references/configuration.md).
 - For isotopic fractionation, add `"isotope_fractionation": {"<src> to <dst>": ["<alpha_name>", "<limiter_name>"]}` (limiter is optional: `["<alpha_name>"]` or `"<alpha_name>"` also works). See [diffusion_and_isotopes.md](./references/diffusion_and_isotopes.md) for the `alpha` sign convention, multi-reactant pools, and disproportionation branching.
 
 Every species referenced in `reactions.py` must exist in `species.py` (or be produced by `speciation`), and every constant/K name in `reactions.py` and `limiters` must exist in `kinetic_constants.py`.
