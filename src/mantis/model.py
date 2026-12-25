@@ -38,6 +38,7 @@ import inspect
 import os
 import re
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -59,11 +60,16 @@ from mantis.diff_lib import (
     save_data,
     save_state,
 )
-from mantis.generate_equation_system import resolve_and_prepare_equations
+from mantis.generate_equation_system import (
+    _resolve_limiter_def,
+    parse_monod_limiter,
+    resolve_and_prepare_equations,
+)
 from mantis.live_plot_lib import LivePlotter
 from mantis.monolithic_solver import (
     run_non_steady_state_solver_monolithic as run_solver,
 )
+from mantis.reaction_translator import SpeciesChemicalTable, parse_reaction_string
 from mantis.solvers_numba import normalize_blas_threads
 
 
@@ -1442,6 +1448,12 @@ class DiageneticModel:
                 return True, f"dynamic carbonate equilibrium coupled to mineral saturation ({sat_rxn_name})"
 
         # 4. Inspect active limiters, bioenergetic reactions, and zero-order reactions
+        lim_file = getattr(self, "limiters_file", None)
+        if lim_file is not None and lim_file.exists():
+            return (
+                True,
+                "external limiters.py cannot be analytically differentiated",
+            )
         raw_limiters = getattr(self.mp, "limiters", {}) or {}
         raw_reactions = getattr(self, "_raw_reactions", []) or []
         for r in raw_reactions:
@@ -1555,6 +1567,11 @@ class DiageneticModel:
                         )
                     if is_zero_order and ref_sp:
                         zero_order_sp_lims.append(lkey)
+                    elif ref_sp and parse_monod_limiter(raw_limiters.get(lkey, "")) is None:
+                        return (
+                            True,
+                            f"non-standard limiter '{lkey}' is not a simple Monod form 1/(C + K)",
+                        )
 
                 if zero_order_sp_lims:
                     rname = r.get("reaction_name", "<unnamed>")
@@ -1565,6 +1582,144 @@ class DiageneticModel:
 
         # 5. Otherwise, all speciation fractions are static scalars (fixed pH, constant Kd)
         return False, "all speciation fractions are static scalars / uncoupled (analytical Jacobian is mathematically exact)"
+
+    def _check_second_order_reactant_limiters(
+        self, raw_rc_dict: dict[str, Any] | None
+    ) -> None:
+        """Warn when a genuinely second-order reaction uses a reactant-based limiter."""
+        raw_reactions = getattr(self, "_raw_reactions", []) or []
+        raw_limiters = getattr(self.mp, "limiters", {}) or {}
+        if not raw_reactions or not isinstance(raw_limiters, dict) or not raw_limiters:
+            return
+
+        species_defs = getattr(self.mp, "species_defs", {}) or {}
+        speciation_defs = getattr(self.mp, "speciation", {}) or {}
+        is_carb = bool(getattr(self.mp, "is_carbonate", False))
+        try:
+            chem_table = SpeciesChemicalTable(
+                species_defs, speciation_defs, is_carbonate=is_carb
+            )
+        except Exception:
+            chem_table = None
+
+        ureg = getattr(self, "ureg", None) or pint.UnitRegistry()
+
+        def _is_bimolecular_k(k_name: Any, explicit_order_2: bool) -> bool:
+            if explicit_order_2:
+                return True
+            if not isinstance(k_name, str) or not isinstance(raw_rc_dict, dict):
+                return False
+            raw_val = raw_rc_dict.get(k_name)
+            if not isinstance(raw_val, str):
+                return False
+            try:
+                q = ureg.Quantity(raw_val)
+                dim_sub = q.dimensionality.get("[substance]", 0)
+                return bool(float(dim_sub) < 0.0) if not isinstance(dim_sub, complex) else False
+            except Exception:
+                return False
+
+        for r in raw_reactions:
+            if not isinstance(r, dict):
+                continue
+            rname = r.get("reaction_name", "<unnamed>")
+            rtype = r.get("type", "")
+            rstr = r.get("reaction", "")
+            if (
+                r.get("bioenergetics") is not None
+                or rtype in ("reversible_equilibrium", "reversible_saturation")
+                or "<->" in rstr
+                or "<=>" in rstr
+            ):
+                continue
+
+            lim_names = r.get("limiters")
+            if not lim_names:
+                continue
+            if isinstance(lim_names, str):
+                lim_list = [lim_names]
+            elif isinstance(lim_names, (list, tuple)):
+                lim_list = [x for x in lim_names if isinstance(x, str)]
+            elif isinstance(lim_names, dict):
+                lim_list = [x for x in lim_names.values() if isinstance(x, str)]
+            else:
+                continue
+            if not lim_list:
+                continue
+
+            try:
+                parsed = parse_reaction_string(rstr)
+                lhs_terms = parsed.reactants
+            except Exception:
+                continue
+
+            rxn_order_raw = r.get("reaction_order", r.get("order"))
+            explicit_order_2 = False
+            if rxn_order_raw is not None:
+                rxn_order = int(rxn_order_raw)
+                explicit_order_2 = rxn_order == 2
+            elif "reactants_in_rate" in r:
+                rxn_order = 2 if r["reactants_in_rate"] else 0
+            elif "order_from_reactants" in r:
+                rxn_order = 2 if r["order_from_reactants"] else 0
+            else:
+                rxn_order = 1 if len(lhs_terms) == 1 else 2
+
+            if rxn_order != 2:
+                continue
+
+            k_name = r.get("k_value_name")
+            if not _is_bimolecular_k(k_name, explicit_order_2):
+                continue
+
+            reactant_parents: set[str] = set()
+            for _coeff, tok in lhs_terms:
+                if chem_table is not None:
+                    try:
+                        info = chem_table.resolve_token(tok, r.get("dynamic_vars"))
+                        reactant_parents.add(info.name)
+                        if info.transport_parent:
+                            reactant_parents.add(info.transport_parent)
+                        continue
+                    except Exception:
+                        pass
+                reactant_parents.add(tok)
+
+            for lname in lim_list:
+                resolved = _resolve_limiter_def(raw_limiters, lname)
+                if resolved is None:
+                    continue
+                _base_key, expr_src = resolved
+                try:
+                    tree = ast.parse(expr_src.strip().strip("'\""), mode="eval")
+                except SyntaxError:
+                    continue
+                ref_species: list[str] = []
+                for node in ast.walk(tree):
+                    if (
+                        isinstance(node, ast.Attribute)
+                        and isinstance(node.value, ast.Name)
+                        and node.value.id == "c"
+                    ):
+                        sp_ref = node.attr
+                        if sp_ref not in ref_species:
+                            ref_species.append(sp_ref)
+                for sp_ref in ref_species:
+                    sp_parent = sp_ref
+                    if chem_table is not None and sp_ref in chem_table.entries:
+                        sp_parent = chem_table.entries[sp_ref].transport_parent or sp_ref
+                    if sp_ref in reactant_parents or sp_parent in reactant_parents:
+                        msg = (
+                            f"Second-order reaction '{rname}' (k='{k_name}') has limiter "
+                            f"'{lname}' depending on reactant '{sp_ref}'. Multiplying a "
+                            f"bimolecular rate constant by an implicit Monod limiter "
+                            f"1/({sp_ref} + K) reduces the effective order to first-order, "
+                            f"introduces a dimensional mismatch, and inflates stiffness by "
+                            f"1/K at low [{sp_ref}]. Consider removing the limiter or using "
+                            f"a first-order rate constant."
+                        )
+                        warnings.warn(msg, UserWarning, stacklevel=2)
+                        print(f"[MANTIS WARNING] {msg}")
 
     def _resolve_salinity_and_pressure(
         self, carb_cfg: Any, is_carbonate: bool
@@ -2208,7 +2363,13 @@ class DiageneticModel:
                     f"{self.constants_file} must define a 'kinetic_constants' dict (or get_reaction_constants)."
                 )
 
+            # 4b. Warn if a second-order reaction uses a reactant-based limiter
+            self._check_second_order_reactant_limiters(raw_rc_dict)
+
             # 5. Chemical Jacobian strategy selection (heuristic switching between analytical and numerical)
+            self.mp._jacobian_user_forced = "use_numerical_jacobian" in getattr(
+                self, "_user_configured_keys", set()
+            )
             if "use_numerical_jacobian" not in getattr(self, "_user_configured_keys", set()):
                 requires_num, reason = self.classify_jacobian_strategy()
                 if requires_num:
