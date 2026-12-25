@@ -453,3 +453,134 @@ kinetic_constants = {
     assert "Analytical chemical Jacobian mismatch detected" in out
     assert "Automatically switching to finite-difference chemical Jacobian" in out
     assert result is not None
+
+
+def test_analytical_jacobian_reversible_equilibrium_low_solid_and_isotopes(tmp_path: Path):
+    """Verify unit-activity reversible equilibrium Jacobian matches FD at low and zero solid concentration."""
+    species_src = """
+isotope_standards = {
+    "d34S": {"element": "S", "standard": "VCDT", "ratio": 0.044162589, "unit": "mUr"},
+}
+species = {
+    "H2S_tot": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "H2S",
+        "bc_top": {"Dirichlet": 0.0},
+        "isotopes": {"H2S_tot_S32": "S"},
+    },
+    "SO": {
+        "phase": "solid",
+        "include": True,
+        "formula": "S",
+        "bc_top": {"Dirichlet": 0.0},
+        "isotopes": {"SO_S32": "S"},
+    },
+    "S_n": {
+        "phase": "liquid",
+        "include": True,
+        "formula": "S2^2-",
+        "bc_top": {"Dirichlet": 0.0},
+        "isotopes": {"S_n_S32": "S"},
+    },
+}
+"""
+    constants_src = """
+kinetic_constants = {
+    "Sn_k_eq": "1000 1/year",
+    "Sn_pK_eq": 9.0,
+    "K_SO_poly": "1e-6 mol/m^3",
+}
+"""
+    reactions_src = """
+reactions = [
+    {
+        "reaction_name": "polysulfide_formation",
+        "type": "reversible_equilibrium",
+        "reaction": "H2S_tot + SO <-> S_n + 2 H+",
+        "k_value_name": {"rate": "Sn_k_eq", "pK_eq": "Sn_pK_eq"},
+        "solid_activity": "unit",
+        "solid_half_sat": "K_SO_poly",
+    }
+]
+"""
+    mod = _generate_and_load_module(
+        tmp_path, "eq_rev_low_so_iso_test", species_src, constants_src, reactions_src
+    )
+
+    species_names = ["H2S_tot", "SO", "S_n", "H2S_tot_S32", "SO_S32", "S_n_S32"]
+    N = 3
+    so_vals = np.array([1e-3, 1e-13, 0.0])
+    h2s_vals = np.array([10.0, 10.0, 10.0])
+    sn_vals = np.array([0.01, 1e-6, 0.0])
+    f_iso = 1.0 / (1.0 + 0.044162589)
+
+    c = data_container()
+    c["H2S_tot"] = VariableArray(h2s_vals.copy())
+    c["SO"] = VariableArray(so_vals.copy())
+    c["S_n"] = VariableArray(sn_vals.copy())
+    c["H2S_tot_S32"] = VariableArray(h2s_vals * f_iso)
+    c["SO_S32"] = VariableArray(so_vals * f_iso)
+    c["S_n_S32"] = VariableArray(sn_vals * 2.0 * f_iso)
+
+    k_eq = 1000.0 / (365.25 * 24.0 * 3600.0)
+    k_dict = {"Sn_k_eq": k_eq, "Sn_pK_eq": 9.0, "K_SO_poly": 1e-6}
+    mp = data_container()
+    mp.update(
+        {
+            "phi": np.full(N, 0.8),
+            "species_list": species_names,
+            "isotopes": True,
+            "pH": 7.5,
+            "k": k_dict,
+        }
+    )
+    k = data_container()
+    k.update(k_dict)
+
+    J_ana = mod.compute_chemical_jacobian(c, mp, k, species_names)
+
+    # Forward finite difference matching solver perturbation scale
+    J_fd = np.zeros_like(J_ana)
+
+    def _eval_rates() -> np.ndarray:
+        _, rates = mod.diagenetic_reactions(mp, c, k)
+        return np.column_stack([np.asarray(rates[s], dtype=np.float64) for s in species_names])
+
+    R0 = _eval_rates()
+    for m_idx, sp in enumerate(species_names):
+        orig = np.asarray(c[sp].value, dtype=np.float64).copy()
+        eps = 1e-7 * np.maximum(np.abs(orig), 1e-6)
+        c[sp].value[:] = orig + eps
+        Rp = _eval_rates()
+        c[sp].value[:] = orig
+        J_fd[:, :, m_idx] = (Rp - R0) / eps[:, None]
+    _eval_rates()
+
+    # Check exact parity at SO = 1e-3 (forward FD) and SO = 1e-13 (central FD scaled to SO)
+    np.testing.assert_allclose(J_ana[0], J_fd[0], rtol=1e-3, atol=1e-9)
+    # Central finite difference at SO = 1e-13 (eps scaled to local concentration)
+    J_fd_low = np.zeros_like(J_ana)
+    for m_idx, sp in enumerate(species_names):
+        orig = np.asarray(c[sp].value, dtype=np.float64).copy()
+        eps = np.where(np.abs(orig) > 0.0, 1e-6 * np.abs(orig), 1e-12)
+        c[sp].value[:] = orig + eps
+        Rp = _eval_rates()
+        c[sp].value[:] = orig - eps
+        Rm = _eval_rates()
+        c[sp].value[:] = orig
+        J_fd_low[:, :, m_idx] = (Rp - Rm) / (2.0 * eps[:, None])
+    _eval_rates()
+    np.testing.assert_allclose(J_ana[1], J_fd_low[1], rtol=5e-3, atol=1e-9)
+    idx = {s: i for i, s in enumerate(species_names)}
+    assert J_ana[1, idx["S_n_S32"], idx["SO"]] > 0.0
+    assert J_ana[1, idx["SO_S32"], idx["SO"]] > 0.0
+    # At SO = 0.0, dR_S_n/dC_SO and dR_SO/dC_SO equal +/- phi * kf * HS / K_SO_poly
+    h_mol_m3 = 10.0 ** (-7.5) * 1000.0
+    k_eff = (10.0 ** (-9.0) * (1000.0 ** 2)) / (h_mol_m3 ** 2)
+    kf = k_eq * (k_eff / (1.0 + k_eff))
+    expected_so_s32_dso = 0.8 * kf * h2s_vals[1] * so_vals[1] / ((so_vals[1] + 1e-6) ** 2) * f_iso
+    np.testing.assert_allclose(J_ana[1, idx["SO_S32"], idx["SO"]], expected_so_s32_dso, rtol=1e-6)
+    expected_dso = 0.8 * kf * h2s_vals[2] / 1e-6
+    np.testing.assert_allclose(J_ana[2, idx["S_n"], idx["SO"]], expected_dso, rtol=1e-12)
+    np.testing.assert_allclose(J_ana[2, idx["SO"], idx["SO"]], -expected_dso, rtol=1e-12)
