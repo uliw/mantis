@@ -194,12 +194,14 @@ When a single isotope-bearing reactant splits into multiple products (e.g., `4 S
 
 #### Reversible `<->` & Multi-Reactant + Multi-Product Caveats
 
-- **Reversible `<->` reactions** do **not** read `"isotope_fractionation"`. They propagate the reactant isotope into the solid mineral (using equilibrium acid-base partitioning via `partition_equilibrium_isotope` when the reactant is a speciation sub-species such as `HS-`). For kinetic fractionation or isotope exchange on a reversible reaction, write a pair of irreversible `->` reactions.
+- **Reversible `<->` reactions:**
+  - **`reversible_saturation` (mineral precipitation/dissolution):** Does **not** read `"isotope_fractionation"`. It propagates the reactant isotope into the solid mineral (using equilibrium acid-base partitioning via `partition_equilibrium_isotope` when the reactant is a speciation sub-species such as `HS-`). For kinetic fractionation on mineral precipitation/dissolution, write a pair of irreversible `->` reactions.
+  - **`reversible_equilibrium` (coupled finite-pool / heterogeneous equilibria):** **Does** read `"isotope_fractionation"` per direction and reactant pool, and performs bidirectional multi-pool/multi-atom isotope exchange on a unified porosity basis (see [configuration.md](./configuration.md)).
 - **Multi-reactant + multi-product reactions** (e.g., `FeS + S_n + H+ -> FeS2 + HS-`): Disproportionation branch fractionation (`calculate_disproportionation_branch_coeffs`) is only activated for a **single** isotope-bearing reactant splitting into `>= 2` products (`not multi_pool and len(prod_shares) >= 2`). When multiple isotope-bearing reactants of the same element are present (`multi_pool = True`), each reactant pool is routed across product shares without branching fractionation.
 
 ### Step D: Equilibrium Isotope Fractionation (`species.py` `speciation`)
 
-Add `"equilibrium_fractionation"` inside an `"acid_base"` or `"partition"` speciation block (applies to **1:1 partitioning of a single primary pool**, not to multi-atom sub-species formed from two distinct pools such as `S2^2-` from `HS- + SO` — use a fast forward/reverse `->` kinetic pair for those):
+Add `"equilibrium_fractionation"` inside an `"acid_base"` or `"partition"` speciation block (applies to **1:1 partitioning of a single primary pool**, not to multi-atom sub-species formed from two distinct pools such as `S2^2-` from `HS- + SO` — use `"type": "reversible_equilibrium"` for those):
 
 1. **Acid-base equilibrium** (`src/mantis/examples/velde_2016/with_isotopes/species.py`):
    ```python

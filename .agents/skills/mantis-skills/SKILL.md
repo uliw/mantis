@@ -62,10 +62,11 @@ normalization (`ref_species`), and kinetic/thermodynamic constants using the
 checklist and conversion tables in [paper_to_model.md](./references/paper_to_model.md).
 Choose the matching kinetic approach:
 - **Mass-action / Monod + inhibition** for standard redox diagenesis.
-- **Reversible `<->` saturation kinetics** for mineral precipitation/dissolution.
+- **Reversible `<->` saturation kinetics** for mineral precipitation/dissolution (`reversible_saturation`).
+- **Reversible `<->` equilibrium kinetics** (`reversible_equilibrium`) for coupled finite-pool equilibria (e.g., `HS- + S^0 <-> S2^2- + H+`) with unified porosity basis, unit solid activity switch, and eigenvalue-bounded relaxation rate.
 - **Jin-Bethke bioenergetic kinetics** (`"bioenergetics": {"chi": ..., "dG_min": ...}` plus `thermodynamics_file` and `activity_model`) for energy-limited microbial networks.
 
-### 1. Choose a Starting Point
+### 2. Choose a Starting Point
 
 If working inside the MANTIS source repo, copy from `src/mantis/examples/`. In a
 standalone project directory, run `mantis-create-examples --target-dir <dir>` to
@@ -79,7 +80,7 @@ fetch the same templates:
 - **Pure transport + chromatographic equilibrium isotope fractionation:** `src/mantis/examples/chromatographic_fractionation/`
 - **Coupled socket server mode (`MantisClient`):** `src/mantis/examples/velde_with_server/`
 
-### 2. Define Species (`species.py`)
+### 3. Define Species (`species.py`)
 
 Declare a top-level `species` dictionary. Each key is a species name with:
 - `phase`: `"solid"`, `"liquid"`, or `"mixed"` (if `"mixed"`, also set `"basis": "porewater"`).
@@ -93,7 +94,7 @@ Optional top-level dicts in `species.py`:
 - `speciation`: Defines `"carbonate_system"`, `"complexation"`, `"acid_base"`, or `"partition"` equilibria (automatically creates non-transported diagnostic species such as `CO3`, `HCO3`, `HS`, `H2S`, `Fe2_liq`, `Fe2_dis`, `Fe2_sorbed`).
 - `isotope_standards`: Defines reference ratios (with `"unit": "mUr"`). Pair with `"isotopes": {"<iso_name>": "<element>"}` and isotope delta values in `bc_top`.
 
-### 3. Define Limiters & Reactions (`reactions.py`)
+### 4. Define Limiters & Reactions (`reactions.py`)
 
 Declare `limiters` (dict) and `reactions` (list of dicts):
 - Write base implicit limiters as `"NAME": "1.0 / (c.SPECIES + K_SPECIES)"`. MANTIS automatically derives Monod limitation (`C / (C + K)`) when referenced in `"limiters": ["NAME"]` and inhibition (`K / (C + K)`) when referenced in `"inhibitors": ["NAME"]`.
@@ -104,7 +105,7 @@ Declare `limiters` (dict) and `reactions` (list of dicts):
 
 Every species referenced in `reactions.py` must exist in `species.py` (or be produced by `speciation`), and every constant/K name in `reactions.py` and `limiters` must exist in `kinetic_constants.py`.
 
-### 4. Define Constants (`kinetic_constants.py`)
+### 5. Define Constants (`kinetic_constants.py`)
 
 Declare a top-level `kinetic_constants: dict` with Pint-compatible unit strings (MANTIS converts automatically to SI: m, s, mol). **Always add an inline comment with a citation** (author, year, table/equation, and any unit conversion or placeholder note) for every kinetic/equilibrium constant:
 
@@ -128,13 +129,13 @@ if __name__ == "__main__":
         print(f"{k} = {v:.2e}")
 ```
 
-### 5. Create Plot Layout & Output (`plot_layout.py`, optional)
+### 6. Create Plot Layout & Output (`plot_layout.py`, optional)
 
 Define `liquid_species(...)`, `solid_species(...)`, and `reaction_rates(...)` panels and arrange them in `plot_panels = [[...], [...]]`. Optionally set `comparison_data` and `species_mapping` to overlay reference CSV measurements.
 
 In `run_model.py`, save outputs with `result.save_csv()`, `result.save_state()`, and `result.plot_summary(outfile="run_model.svg")` (defaults to `<plot_name>.pdf`). For time-evolution **video generation** (requires `ffmpeg`), set `video_dt="10 yr"` in `model.configure(...)` or pass `--video "10 yr"` (plus optional `--video-dpi`, `--video-workers`, `--display-length`) on the CLI. See [configuration.md](./references/configuration.md) for all plot and video options.
 
-### 6. Write Entry Script (`run_model.py`)
+### 7. Write Entry Script (`run_model.py`)
 
 ```python
 from pathlib import Path
@@ -177,7 +178,7 @@ if __name__ == "__main__":
 
 Note: `temp`, `salinity`, and `pressure` must always be explicitly configured (either in `model.configure(...)` or, for `salinity`/`pressure`, inside `speciation["carbonate_system"]`).
 
-### 7. Validate & Verify
+### 8. Validate & Verify
 
 1. **Validate cross-references without generating output or running the solver:**
    ```bash
@@ -195,6 +196,19 @@ Note: `temp`, `salinity`, and `pressure` must always be explicitly configured (e
 3. **Check generated artifacts:** Verify the output CSV, saved `.npz` state file, summary plot (`.svg`/`.pdf`), and diagnostic files in `<model_dir>/logs/` (reactions, rate laws, kinetic constants, boundary conditions, and elemental mass balance CSVs).
 4. **If adding a test or benchmark in this repo:** Check `tests/` (e.g., `test_simplefe_simulation_benchmark.py`) and run `pytest` on the relevant test file.
 
+### Sanity Checks (Before & After Running)
+
+- **No double-counted reactants in limiters:** On a **2nd-order** reaction (`A + B -> ...`), do **not** add a Monod `"limiters"` entry on `A` or `B` — both concentrations are already multiplied into the rate law, so a limiter on `A` creates an unintended `A² / (A + K_A)` dependence. (On a **1st-order** reaction with `"reaction_order": 1`, a Monod limiter on the *other* reactant `B` is valid and avoids double-counting.)
+- **Implicit limiters only:** Every entry in `limiters` uses `1.0 / (c.<sp> + K_<name>)`, never `c.<sp> / (c.<sp> + K_<name>)`.
+- **Explicit `ref_species`:** Set `"ref_species"` explicitly on any non-1:1 reaction so `scaling_factor = master_stoich / stoich_ref` matches the published rate constant.
+- **Stoichiometry, charge & `H+`:** Every reaction balances elements and charge; remember `H+` on the LHS of an irreversible `->` reaction is balance-only (not multiplied into the rate law) unless `Hplus` has `include: True`.
+- **Phase basis & `has_solid`:** Reactions with any `"solid"` or `"mixed"` reactant scale by `1 - phi` (liquid-only by `phi`). Confirm converted units match `logs/04_kinetic_rate_laws.csv` and `logs/06_kinetic_constants.csv`.
+- **Reversible `<->` scope:** Use `<->` strictly for `solute(s) <-> solid mineral` saturation with `"precipitation"`, `"dissolution"`, and `"equilibrium"` keys. Use a forward/reverse `->` pair for non-mineral reversible reactions.
+- **Isotope `alpha` sign & placement:** Verify `alpha = k_light / k_heavy` (`ε = (1 - alpha) * 1000` in `mUr`; `alpha > 1` depletes heavy isotope in product, `alpha < 1` enriches it). Confirm `"isotope_fractionation"` is only on irreversible `->` reactions (`<->` ignores it).
+- **Citations & placeholders:** Every diffusion constant (`species.py`) and kinetic/equilibrium/fractionation constant (`kinetic_constants.py`) has a Pint unit string (or dimensionless note) and an inline citation + DOI comment (or explicit `# PLACEHOLDER`).
+- **Jacobian check:** Confirm any `[MANTIS] Non-linear chemical coupling detected` message in the startup log is expected (not caused by an explicit limiter or unnecessary `reaction_order: 0`).
+- **Post-run conservation:** Inspect `logs/07_elemental_mass_balance.csv`, `logs/05_boundary_conditions_and_fluxes.csv`, and (when `isotopes=True`) `get_total_delta(...)`.
+
 ## Common Pitfalls
 
 - **Missing `temp`, `salinity`, or `pressure`:** `model.configure(...)` requires all three explicitly.
@@ -202,3 +216,4 @@ Note: `temp`, `salinity`, and `pressure` must always be explicitly configured (e
 - **Unit mismatch:** MANTIS uses SI base units internally (`mol/m^3`, `m`, `s`). Note that `1 mmol/L = 1 mol/m^3` for solutes, whereas `1 mmol/cm^3 = 1000 mol/m^3` (common in SedTrace/literature tables).
 - **Isotope units:** Always express delta units as `mUr` (milli Urey), never per-mil symbols.
 - **Unbounded `FeOOH` or solid concentrations in limiters:** Wrap solid concentrations in `np.maximum(c.FeOOH, 0.0)` inside limiters when Newton steps can transiently overshoot near zero.
+- **Explicit limiters & numerical Jacobian fallback:** Always write base limiters as `1.0 / (c.<sp> + K_<name>)`, never `c.<sp> / (c.<sp> + K_<name>)`. Check `logs/<name>_equations.py` and the startup log if runs slow down due to omitted analytical Jacobian terms (`"bioenergetics"`, `"reaction_order": 0`, limiter derivatives) or auto-fallback to the finite-difference Jacobian — see [configuration.md](./references/configuration.md) for rewrite patterns.

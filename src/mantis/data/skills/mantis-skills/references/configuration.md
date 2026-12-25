@@ -101,7 +101,7 @@ Declares algebraic equilibrium partitioning coupled to the primary species:
    - `Hplus` is in **`mol/L`** (`10.0 ** (-pH)`), matching `K*` (note: this differs from `c.Hplus` / reversible `<->` `k_Hplus`, which are in `mol/m^3`).
    - Kinetic constants from `kinetic_constants.py` are available via `k.<name>` (e.g., `k.Fe2_p_eq`). `phi`, `dstopw`, `pH`, and live species concentrations are also available.
 
-   **Choosing `speciation` vs. fast forward/reverse kinetics:** All four `speciation` types (`carbonate_system`, `complexation`, `acid_base`, `partition`) partition a **single** primary pool (fractions sum to 1). They cannot gate formation on a second finite reactant (such as solid `SO`), deplete that second pool, or track multi-atom stoichiometry/isotopes from two distinct pools (e.g., `S_n = S2^2-` from `HS- + SO`). For coupled two-pool fast equilibria with distinct isotopes, use a **fast forward/reverse pair of irreversible `->` reactions** tuned to `k_f / k_b = K_eq` instead of algebraic `speciation`.
+   **Choosing `speciation` vs. `reversible_equilibrium`:** All four `speciation` types (`carbonate_system`, `complexation`, `acid_base`, `partition`) partition a **single** primary pool (fractions sum to 1). They cannot gate formation on a second finite reactant (such as solid `SO`), deplete that second pool, or track multi-atom stoichiometry/isotopes from two distinct pools (e.g., `S_n = S2^2-` from `HS- + SO`). For coupled two-pool fast equilibria (including heterogeneous aqueous-solid `pK_x` equilibria), use the native **`"type": "reversible_equilibrium"`** reaction type instead of algebraic `speciation` or manual forward/reverse `->` pairs.
 
 ### `isotope_standards` Dictionary (Optional)
 
@@ -130,32 +130,75 @@ limiters = {
 ```
 
 MANTIS automatically derives:
-- **Monod limitation** (`"limiters": ["SO4"]`): `C / (C + K)`
-- **Inhibition** (`"inhibitors": ["FeOOH"]`): `K / (C + K)`
+- `<NAME>_implicit`: `1.0 / (C + K)`
+- `<NAME>_explicit`: `C / (C + K)` (used by `"limiters": ["<NAME>"]` when not factored implicitly)
+- `<NAME>_inhibit` / `<NAME>_inhib`: `K / (C + K)` (used by `"inhibitors": ["<NAME>"]`)
+
+**Anti-pattern — never write explicit `c.<sp> / (c.<sp> + K)` limiters:** Always define base limiters in implicit form `1.0 / (c.<sp> + K_<name>)`. Writing `C / (C + K)` directly breaks automatic factoring against `master_species` (risking double-multiplication by `C` and weaker diagonal stiffness control) and produces incorrect inhibition terms if referenced in `"inhibitors"`.
+
+### Analytical vs. Numerical Jacobian & Rewrite Patterns
+
+`compute_chemical_jacobian` (in generated `logs/<name>_equations.py`) evaluates exact analytical derivatives, **but omits**:
+- Bioenergetic (Jin-Bethke) reactions (`"bioenergetics"`),
+- Zeroth-order kinetic reactions (`"reaction_order": 0`), and
+- Limiter derivatives (`dL/dC`).
+
+**Auto-fallback (`classify_jacobian_strategy` in `model.py`):** Unless `use_numerical_jacobian` is explicitly set by the user, MANTIS automatically switches to the vectorized finite-difference numerical Jacobian (`use_numerical_jacobian = True`) and prints `[MANTIS] Non-linear chemical coupling detected (...)` when any of the following are present:
+- Procedural speciation hooks or dynamically coupled speciation fractions (including nonlinear self-sorption with reactions),
+- Dynamic carbonate equilibrium coupled to mineral saturation states,
+- Bioenergetic (Jin-Bethke) reactions,
+- Reactions using `isotope_backflux`,
+- Limiters/inhibitors coupling `>= 2` species, applying nonlinear math (`exp`, `log`, `where`, `tanh`, `erf`), or depending on species concentrations in `0`th-order reactions.
+
+**Performance & convergence tradeoff:** The finite-difference Jacobian adds extra residual evaluations per Newton step scaling with transported species count `S` (noticeably slower when isotopes double `S`). Running with omitted terms in the analytical Jacobian slows Newton convergence and forces smaller `dt`.
+
+**Approximation ladder to stay in the analytical Jacobian** (only simplify when physically justified):
+1. **Keep Jin-Bethke / 0th-order double-Monod** when thermodynamic stalling near `ΔG_net ≈ 0` or saturation well above `K` materially changes the steady state.
+2. **1st-order + single Monod** when `[A] << K_A` but `[B]` spans `K_B`: `k_eff = v_max / K_A`.
+3. **Bimolecular mass-action** when `[A] << K_A` and `[B] << K_B`: `k_eff = v_max / (K_A * K_B)` (exact analytical Jacobian for both reactants; e.g., `AOM` without double-Monod stalling).
+
+**Diagnostics:** If a run takes unexpectedly small timesteps or runs slowly, check the startup log for `[MANTIS] Non-linear chemical coupling detected` and inspect `logs/<name>_equations.py` (`compute_chemical_jacobian`) and `logs/04_kinetic_rate_laws.csv`.
 
 ### `reactions` List
 
 | Key | Required | Description |
 | :--- | :---: | :--- |
 | `reaction_name` | Yes | Unique identifier for logging and reports. |
+| `type` | No | Optional explicit mechanism: `"reversible_equilibrium"`, `"reversible_saturation"`, etc. (auto-detected from `k_value_name` keys for `<->` reactions). |
 | `reaction` | Yes | Stoichiometric equation string (`->` or `<->`). |
-| `k_value_name` | Yes | Constant name string, or dict `{"precipitation": ..., "dissolution": ..., "equilibrium": ...}` for `<->` mineral precipitation/dissolution (see below). |
+| `k_value_name` | Yes | Constant name string, or dict: `{"precipitation", "dissolution", "equilibrium"}` for `<->` `reversible_saturation`, or `{"rate", "pK_eq" \| "K_eq"}` / `{"forward", "backward"}` for `<->` `reversible_equilibrium` (see below). |
+| `solid_activity` | No | For `reversible_equilibrium`: `"unit"` (default; pure solid excluded from mass action, smooth Monod switch `C/(C+K)`) or `"mass_action"`. |
+| `solid_half_sat` | No | For `reversible_equilibrium` with `"unit"` solid activity: positive float, constant name, or `{solid_species: float_or_const}` (default `1e-6 mol/m^3`). |
 | `ref_species` | No | Species to which the kinetic rate constant is normalized. |
 | `reaction_order` | No | Override inferred reaction order (alias: `order`, e.g., `0` for zeroth-order or `1`/`2`). |
 | `limiters` | No | List (or dict) of limiter names from `limiters`. |
-| `inhibitors` | No | List of inhibitor names from `limiters`. |
-| `isotope_fractionation` | No | e.g., `{"SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]}` (limiter optional: `["alpha"]` or `"alpha"`). Applies to irreversible `->` reactions only. |
+| `inhibitors` | No | List of inhibitor names from `inhibitors` / `limiters`. |
+| `isotope_fractionation` | No | e.g., `{"SO4_S32 to H2S_tot_S32": ["msr_alpha", "SO4_alpha"]}` (limiter optional: `["alpha"]` or `"alpha"`). Applies to irreversible `->` and `reversible_equilibrium` reactions. |
 
 **`H+` on the LHS of irreversible `->` reactions:** Unless `Hplus` is explicitly declared with `include: True`, water species (`H+`, `OH-`, `H2O`) are marked `is_balance_only = True` in `reaction_translator.py` and excluded from `kinetic_reactants`. Thus `H+` is used for H/charge/alkalinity balance only and is **not** multiplied into the kinetic rate law — so a reaction like `S_n + H+ -> HS- + SO` is pseudo-first-order in `S_n` (rate constant units `1/s` or `1/yr`, not `m^3/(mol*s)`).
 
-### Reversible `<->` Reactions (Mineral Saturation Only)
+### Reversible `<->` Reactions (`reversible_saturation` vs. `reversible_equilibrium`)
 
-MANTIS's `<->` generator is built strictly for **mineral precipitation/dissolution** (`solute(s) <-> solid mineral`):
+MANTIS supports two distinct `<->` (or `<=>`) reaction mechanisms, auto-selected by the keys in `k_value_name` (or set explicitly via `"type"`):
+
+#### 1. `reversible_saturation` (Mineral Precipitation/Dissolution)
 - `k_value_name` dict keys are strictly `"precipitation"`, `"dissolution"`, and `"equilibrium"` (not `"forward"` / `"backward"`).
 - Saturation state is `omega = prod(reactant_pw ** coeff) / (k_Hplus ** h_denom_power * k_sp)`, where `h_denom_power = sum(prod H+) - sum(react H+)`. The product mineral is treated as a pure solid (activity = 1) and is **not** included in `omega`.
-- **Non-mineral reversible reactions** (e.g., `HS- + SO <-> S_n + H+`) must be written as a **pair of irreversible `->` reactions** (forward + reverse), not `<->`.
 - **`H+` source:** Uses live `c.Hplus` if `TA`, `DIC`, and `Hplus` are all present; otherwise falls back to `k_val.Hplus` → `mp.Hplus` → `10**(-pH) * 1000.0` (`mol/m^3`).
 - **Units:** `k_isp` in `mol/(m^3 * s)` (or `yr`), `k_isd` in `1/s` (or `yr`), `k_sp` matching `IAP / [H+]**h_denom_power`.
+
+#### 2. `reversible_equilibrium` (Coupled Fast Equilibria, Including Heterogeneous `pK_x`)
+Use for non-mineral reversible equilibria such as `HS + SO <-> S_n + H+`:
+- **Mode A (Thermodynamic):** `"k_value_name": {"rate": "<k_eq>", "pK_eq": "<pK>"}` or `{"rate": "<k_eq>", "K_eq": "<K>"}`.
+  - `"rate"` has units matching the forward rate constant: `1/s` (or a Pint string like `"10 /yr"`) for symmetric first-order aqueous reactions, or `(mol/m^3)^(1 - n_r) / s` for aqueous reactant order `n_r`.
+  - `"pK_eq"` is expected as a **bare dimensionless float** in `kinetic_constants.py` (e.g., `9.0`, not a Pint unit string) in the `mol/L` standard state, and is automatically converted to SI porewater units: `K_eq_SI = 10**(-pK_eq) * 1000**delta_nu_aq` (including `H+`).
+  - `"K_eq"` is in SI porewater units (`(mol/m^3)**delta_nu_aq`; use Pint unit strings like `"1e-9 mol/L"` in `kinetic_constants.py`).
+  - When non-`H+` aqueous order is symmetric, MANTIS splits `k_eq` as `k_f = k_eq * K_eff / (1 + K_eff)` and `k_b = k_eq / (1 + K_eff)`, keeping `k_f / k_b = K_eff` exact and the relaxation eigenvalue bounded at `-k_eq` (no stiffness blowup).
+  - **Rule of thumb for `"rate"`:** Set `rate` roughly 10–100× faster than competing sinks (e.g., pyritization, diffusion, burial).
+- **Mode B (Explicit Kinetic Pair):** `"k_value_name": {"forward": "<k_f>", "backward": "<k_b>"}` (both in porewater units).
+- **Unified phase basis (no `dstopw` mismatch):** Both directions evaluate in porewater units and share the same bulk porosity factor `phi` (or `1 - phi` only for all-solid reactions), so `phi(z)` cancels identically at equilibrium.
+- **Solid activity (`"solid_activity"`):** Defaults to `"unit"` — pure solids are excluded from mass action and gate their direction with `theta_s = max(C_s, 0) / (max(C_s, 0) + K_s)` (controlled by `"solid_half_sat"`, default `1e-6 mol/m^3`). Use `"mass_action"` for explicit solid-concentration dependence.
+- **Jacobian & Isotopes:** Includes an exact analytical Jacobian (including `solid_activity` switches, dynamic carbonate `TA`/`DIC` derivatives, and bidirectional multi-atom isotope exchange) and uses the analytical Jacobian by default.
 
 ## 3. `kinetic_constants.py`
 

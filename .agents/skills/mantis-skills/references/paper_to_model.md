@@ -72,9 +72,14 @@ Always verify **what species and volume basis** a published rate constant refers
    - Verify whether `Ksp` is written for precipitation or dissolution and its unit/scale (e.g., `10^(-3.2) (mmol/cm^3)^-1` → `1000 * 10^(-3.2) = 0.630957 mol/m^3`).
    - Pass `"k_value_name": {"precipitation": ..., "dissolution": ..., "equilibrium": ...}` in `reactions.py`.
    - For precipitation-only literature models, set dissolution constant near zero (e.g., `"1e-6 1/year"`) to avoid a hard discontinuity at `Ω = 1` (see `SimpleFe/kinetic_constants.py`).
-5. **Temperature scaling:**
+5. **Reversible thermodynamic equilibria (`pK_x`, e.g., polysulfides `HS- + S^0 <-> S2^2- + H+`):**
+   - Map directly to `"type": "reversible_equilibrium"` with `"k_value_name": {"rate": ..., "pK_eq": ...}` (or `"K_eq"` in SI / Pint units) — **do not** approximate with a manual pair of irreversible `->` reactions.
+   - MANTIS automatically enforces a unified porosity basis (`phi` on both directions, eliminating `dstopw` offsets), unit solid activity with smooth depletion shutoff (`"solid_activity": "unit"`, `"solid_half_sat"`), eigenvalue-bounded splitting (`k_f + k_b = k_eq`), an analytical Jacobian (including carbonate `TA`/`DIC`), and bidirectional multi-atom isotope exchange.
+   - Set `"rate"` roughly 10–100× faster than competing sinks (e.g., pyritization, diffusion, burial).
+   - If the paper instead publishes explicit forward/reverse kinetic rate constants, use Mode B: `"k_value_name": {"forward": ..., "backward": ...}`.
+6. **Temperature scaling:**
    - If the paper reports `k` at `T_ref` different from simulation `T`, apply its stated scaling (e.g., `Q10`: `k(T) = k_ref * Q10 ** ((T - T_ref) / 10.0)`) in `kinetic_constants.py`.
-6. **Check for literature typos & conventions:**
+7. **Check for literature typos & conventions:**
    - Verify reaction balance (atoms, charge, alkalinity/H⁺).
    - Watch for flipped `pKsp` signs, missing `ρ_s` factors, or `w_0` vs `w_∞`.
 
@@ -83,7 +88,8 @@ Always verify **what species and volume basis** a published rate constant refers
 | Process / Paper Formulation | MANTIS Approach | Reference Example |
 | :--- | :--- | :--- |
 | Primary organic matter decay & secondary redox (classic Berner/Boudreau) | Mass-action + Monod `"limiters"` + `"inhibitors"` | `start_here/`, `SimpleFe/`, `velde_2016/` |
-| Mineral precipitation & dissolution (e.g., FeS, CaCO₃) | Reversible `<->` reaction with `k_value_name` dict (`precipitation`, `dissolution`, `equilibrium`) | `SimpleFe/`, `Luff_and_Wallmann_2003/` |
+| Mineral precipitation & dissolution (e.g., FeS, CaCO₃) | Reversible `<->` `reversible_saturation` with `k_value_name` dict (`precipitation`, `dissolution`, `equilibrium`) | `SimpleFe/`, `Luff_and_Wallmann_2003/` |
+| Coupled finite-pool / heterogeneous `pK_x` equilibria (e.g., `HS- + S^0 <-> S2^2- + H+`) | Reversible `<->` `reversible_equilibrium` with `{"rate", "pK_eq" \| "K_eq"}` (or `{"forward", "backward"}`), default `"solid_activity": "unit"` | `docs/Tutorial_2.org` |
 | Coupled porewater pH, alkalinity & ion complexation | `speciation` blocks (`carbonate_system`, `acid_base`, `complexation`) | `SimpleFe/`, `Luff_and_Wallmann_2003/` |
 | Thermodynamic / energy-limited microbial pathways (**Jin-Bethke** kinetics: `R = v_max * F_K * F_T`) | Add `"bioenergetics": {"chi": ..., "dG_min": ...}` per reaction + `thermodynamics_file` + `activity_model` | `dale_2008/` |
 | Kinetic / equilibrium stable isotope fractionation | `isotope_standards` + `"isotopes"` in `species.py` + `"isotope_fractionation"` in `reactions.py` | `velde_2016/with_isotopes/` |
