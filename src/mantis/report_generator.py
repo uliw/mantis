@@ -446,6 +446,11 @@ def generate_simulation_report(
         lim_str = ", ".join(f"~{lim}~" for lim in lims) if lims else "None"
         inhib_str = ", ".join(f"~{i}~" for i in inhibs) if inhibs else "None"
         bio_cfg = r_entry.get("bioenergetics")
+        rk_val = r_entry.get("k_value_name")
+        is_rev_eq = r_entry.get("type") == "reversible_equilibrium" or (
+            isinstance(rk_val, dict)
+            and any(k in rk_val for k in ("rate", "pK_eq", "K_eq", "forward", "backward"))
+        )
         if isinstance(bio_cfg, dict):
             biomass_sp = r_entry.get("biomass")
             bio_pref = f" * [{biomass_sp}]" if biomass_sp else ""
@@ -456,6 +461,21 @@ def generate_simulation_report(
                 "Target / Reaction": f"~{r_name}~",
                 "Expression": f"V_max{bio_pref} * F_K({lim_str}) * F_T",
                 "Notes": f"Jin-Bethke (chi={chi_v}, m_ATP={m_atp}); Limiters: {lim_str}; Inhibitors: {inhib_str}",
+            })
+        elif is_rev_eq and isinstance(rk_val, dict):
+            sol_act = r_entry.get("solid_activity", "unit")
+            if "forward" in rk_val and "backward" in rk_val:
+                expr_eq = f"({rk_val['forward']} * [R] - {rk_val['backward']} * [P]) * L({lim_str}) * I({inhib_str})"
+                param_note = f"forward={rk_val['forward']}, backward={rk_val['backward']}"
+            else:
+                eq_key = "pK_eq" if "pK_eq" in rk_val else "K_eq"
+                expr_eq = f"(k_f({rk_val.get('rate')}, {rk_val.get(eq_key)}) * [R] - k_b * [P]) * L({lim_str}) * I({inhib_str})"
+                param_note = f"rate={rk_val.get('rate')}, {eq_key}={rk_val.get(eq_key)}"
+            table3_rows.append({
+                "Type": "Reversible Equilibrium",
+                "Target / Reaction": f"~{r_name}~",
+                "Expression": expr_eq,
+                "Notes": f"Unified phase basis ({param_note}, solid_activity={sol_act}); Limiters: {lim_str}; Inhibitors: {inhib_str}",
             })
         else:
             table3_rows.append({
