@@ -58,6 +58,121 @@ from mantis.reaction_translator import (
 SCHEMA_VERSION = "canonical_v2"
 
 
+def parse_monod_limiter(expr: Any) -> dict[str, Any] | None:
+    """Parse a canonical implicit Monod limiter expression into structured metadata.
+
+    Recognizes expressions of the form ``1.0 / (var_part + k_part)`` (or reversed
+    addition order) where ``var_part`` is either ``c.<sp>`` or
+    ``np.maximum(c.<sp>, 0.0)`` (either argument order) and ``k_part`` contains
+    no ``c.<...>`` species attribute references.
+
+    Returns ``{"species": str, "has_max_zero": bool, "k_expr": str, "var_expr": str}``
+    or ``None`` if the expression does not match the differentiable Monod form.
+    """
+    if not isinstance(expr, str):
+        return None
+    clean_expr = expr.strip().strip("'\"")
+    if not clean_expr:
+        return None
+    try:
+        tree = ast.parse(clean_expr, mode="eval").body
+    except SyntaxError:
+        return None
+
+    # Must be 1 / (a + b) or 1.0 / (a + b)
+    if not isinstance(tree, ast.BinOp) or not isinstance(tree.op, ast.Div):
+        return None
+    num = tree.left
+    if not (
+        isinstance(num, ast.Constant)
+        and isinstance(num.value, (int, float))
+        and not isinstance(num.value, bool)
+        and float(num.value) == 1.0
+    ):
+        return None
+
+    denom = tree.right
+    if not isinstance(denom, ast.BinOp) or not isinstance(denom.op, ast.Add):
+        return None
+
+    def _has_c_attr(node: ast.AST) -> bool:
+        return any(
+            isinstance(n, ast.Attribute)
+            and isinstance(n.value, ast.Name)
+            and n.value.id == "c"
+            for n in ast.walk(node)
+        )
+
+    def _is_zero_const(node: ast.AST) -> bool:
+        return (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, (int, float))
+            and not isinstance(node.value, bool)
+            and float(node.value) == 0.0
+        )
+
+    def _parse_var_node(node: ast.AST) -> tuple[str, bool] | None:
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id == "c"
+        ):
+            return node.attr, False
+        if isinstance(node, ast.Call) and len(node.args) == 2 and not node.keywords:
+            fn = node.func
+            is_max = (isinstance(fn, ast.Name) and fn.id == "maximum") or (
+                isinstance(fn, ast.Attribute)
+                and isinstance(fn.value, ast.Name)
+                and fn.value.id == "np"
+                and fn.attr == "maximum"
+            )
+            if is_max:
+                a0, a1 = node.args
+                if (
+                    isinstance(a0, ast.Attribute)
+                    and isinstance(a0.value, ast.Name)
+                    and a0.value.id == "c"
+                    and _is_zero_const(a1)
+                ):
+                    return a0.attr, True
+                if (
+                    isinstance(a1, ast.Attribute)
+                    and isinstance(a1.value, ast.Name)
+                    and a1.value.id == "c"
+                    and _is_zero_const(a0)
+                ):
+                    return a1.attr, True
+        return None
+
+    for var_node, k_node in ((denom.left, denom.right), (denom.right, denom.left)):
+        parsed_var = _parse_var_node(var_node)
+        if parsed_var is not None and not _has_c_attr(k_node):
+            sp, has_max_zero = parsed_var
+            return {
+                "species": sp,
+                "has_max_zero": has_max_zero,
+                "k_expr": ast.unparse(k_node),
+                "var_expr": ast.unparse(var_node),
+            }
+    return None
+
+
+def _resolve_limiter_def(
+    limiters_defs: dict[str, Any], name: str
+) -> tuple[str, str] | None:
+    """Resolve a limiter reference name to ``(base_key, raw_expr)`` if defined."""
+    if name in limiters_defs and isinstance(limiters_defs[name], str):
+        base_key = name[:-9] if name.endswith("_implicit") else name
+        return base_key, limiters_defs[name]
+    for suffix in ("_implicit", "_explicit", "_inhibit", "_inhib"):
+        if name.endswith(suffix):
+            cand = name[: -len(suffix)]
+            if cand in limiters_defs and isinstance(limiters_defs[cand], str):
+                base_key = cand[:-9] if cand.endswith("_implicit") else cand
+                return base_key, limiters_defs[cand]
+    return None
+
+
 def compute_schema_fingerprint(
     is_carbonate: bool,
     carbonate_override: Any = None,
@@ -2929,12 +3044,23 @@ class EquationSystemGenerator:
                 ])
 
         sym_factors: list[str] = []
+        sym_factor_meta: list[tuple[str, str, str, dict[str, Any] | None]] = []
         for l_name in (r.get("limiters") or []):
-            lines.append(f'        _lim_{l_name} = lim.get("{l_name}_explicit", lim.get("{l_name}", 1.0))')
-            sym_factors.append(f'_lim_{l_name}')
+            var_l = f'_lim_{l_name}'
+            lines.append(f'        {var_l} = lim.get("{l_name}_explicit", lim.get("{l_name}", 1.0))')
+            sym_factors.append(var_l)
+            resolved_l = _resolve_limiter_def(self.validator.limiters_defs, l_name)
+            meta_l = parse_monod_limiter(resolved_l[1]) if resolved_l is not None else None
+            d_key_l = f"{resolved_l[0]}_d_explicit" if resolved_l is not None else ""
+            sym_factor_meta.append((var_l, l_name, d_key_l, meta_l))
         for i_name in (r.get("inhibitors") or []):
-            lines.append(f'        _inh_{i_name} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
-            sym_factors.append(f'_inh_{i_name}')
+            var_i = f'_inh_{i_name}'
+            lines.append(f'        {var_i} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            sym_factors.append(var_i)
+            resolved_i = _resolve_limiter_def(self.validator.limiters_defs, i_name)
+            meta_i = parse_monod_limiter(resolved_i[1]) if resolved_i is not None else None
+            d_key_i = f"{resolved_i[0]}_d_inhibit" if resolved_i is not None else ""
+            sym_factor_meta.append((var_i, i_name, d_key_i, meta_i))
 
         if sym_factors:
             sym_str = " * ".join(sym_factors)
@@ -3189,6 +3315,56 @@ class EquationSystemGenerator:
                             lines.append(
                                 f'                J[:, idx["{p_tgt_iso}"], idx["{p_m}"]] += ({share}) * _diso_m'
                             )
+
+        # Limiter & inhibitor derivatives for reversible equilibrium reactions
+        if sym_factor_meta:
+            for f_idx, (_f_var, _f_name, d_key, meta) in enumerate(sym_factor_meta):
+                if meta is None:
+                    continue
+                lim_sp = self.validator.get_parent_species(meta["species"])
+                if not self.validator.is_transport_species(lim_sp):
+                    lim_sp = meta["species"]
+                other_syms = [v for j, v in enumerate(sym_factors) if j != f_idx]
+                other_sym_expr = " * ".join(other_syms) if other_syms else "1.0"
+                dsym_var = f"_dsym_{f_idx}_{r_name}"
+                dnet_var = f"_dnet_sym_{f_idx}_{r_name}"
+                lines.append(f'        if "{lim_sp}" in idx:')
+                lines.append(f'            {dsym_var} = {other_sym_expr} * lim.get("{d_key}", 0.0)')
+                lines.append(
+                    f'            {dnet_var} = {fac_var} * {dsym_var} * (_kf_base * _prod_fwd - _kb_base * _prod_rev)'
+                )
+                for s_tgt, nu_net in net_stoich.items():
+                    if abs(nu_net) > 1e-12:
+                        lines.append(f'            J[:, idx["{s_tgt}"], idx["{lim_sp}"]] += ({nu_net}) * {dnet_var}')
+                for iso_sp_map in iso_sp_maps:
+                    fwd_cands_l = self._deduplicate_iso_reactants(r_kinetic, iso_sp_map)
+                    rev_cands_l = self._deduplicate_iso_reactants(p_kinetic, iso_sp_map)
+                    if not (fwd_cands_l or rev_cands_l):
+                        continue
+                    sample_parent_l = fwd_cands_l[0][2] if fwd_cands_l else rev_cands_l[0][2]
+                    iso_elem_l = self.validator.get_species_element(iso_sp_map[sample_parent_l]) or ""
+                    for dir_tag, cands, src_t, dst_t, k_base_var, prod_dir_var in (
+                        ("fwd", fwd_cands_l, tr.transport_reactants, tr.transport_products, "_kf_base", "_prod_fwd"),
+                        ("rev", rev_cands_l, tr.transport_products, tr.transport_reactants, "_kb_base", "_prod_rev"),
+                    ):
+                        if not cands:
+                            continue
+                        dst_shares_l = self._compute_isotope_shares_for_terms(dst_t, iso_sp_map, iso_elem_l)
+                        if not dst_shares_l:
+                            continue
+                        for cand_coeff, _orig_sp, pool_parent in cands:
+                            pool_coeff = float(src_t.get(pool_parent, cand_coeff))
+                            pool_iso = iso_sp_map[pool_parent]
+                            lines.append(f'            if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
+                            lines.append(
+                                f'                _diso_sym = {fac_var} * {pool_coeff} * ({dsym_var} * {k_base_var} * {prod_dir_var}) * _f_iso_{dir_tag}_{pool_iso}'
+                            )
+                            lines.append(f'                J[:, idx["{pool_iso}"], idx["{lim_sp}"]] -= _diso_sym')
+                            for p_tgt_iso, share in dst_shares_l.items():
+                                lines.append(f'                if "{p_tgt_iso}" in idx:')
+                                lines.append(
+                                    f'                    J[:, idx["{p_tgt_iso}"], idx["{lim_sp}"]] += ({share}) * _diso_sym'
+                                )
 
         lines.append('')
         return lines
@@ -3837,13 +4013,24 @@ class EquationSystemGenerator:
 
         # Limiters & Inhibitors terms
         lim_terms = []
+        lim_meta_entries: list[tuple[str, str, str, dict[str, Any] | None]] = []
         for l_name in (r.get("limiters") or []):
-            lines.append(f'        _lim_{l_name} = lim.get("{l_name}_implicit", lim.get("{l_name}", 1.0))')
-            lim_terms.append(f'_lim_{l_name}')
+            var_l = f'_lim_{l_name}'
+            lines.append(f'        {var_l} = lim.get("{l_name}_implicit", lim.get("{l_name}", 1.0))')
+            lim_terms.append(var_l)
+            resolved_l = _resolve_limiter_def(self.validator.limiters_defs, l_name)
+            meta_l = parse_monod_limiter(resolved_l[1]) if resolved_l is not None else None
+            d_key_l = f"{resolved_l[0]}_d_implicit" if resolved_l is not None else ""
+            lim_meta_entries.append((var_l, l_name, d_key_l, meta_l))
 
         for i_name in (r.get("inhibitors") or []):
-            lines.append(f'        _inh_{i_name} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
-            lim_terms.append(f'_inh_{i_name}')
+            var_i = f'_inh_{i_name}'
+            lines.append(f'        {var_i} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            lim_terms.append(var_i)
+            resolved_i = _resolve_limiter_def(self.validator.limiters_defs, i_name)
+            meta_i = parse_monod_limiter(resolved_i[1]) if resolved_i is not None else None
+            d_key_i = f"{resolved_i[0]}_d_inhibit" if resolved_i is not None else ""
+            lim_meta_entries.append((var_i, i_name, d_key_i, meta_i))
 
         rxn_order = r.get("reaction_order", r.get("order"))
         if rxn_order is not None:
@@ -3859,40 +4046,33 @@ class EquationSystemGenerator:
             lines.append('')
             return lines
 
-        for _coeff_diff, orig_sp_diff, diff_p in r_parents:
-            if rxn_order == 1 and diff_p != ref_sp:
-                continue
-            other_r = [
-                (c, sp, p) for c, sp, p in r_parents if p != diff_p
-            ]
-            other_terms = []
-            for _c, sp, p in other_r:
-                sp_e = self.validator.chem_table.entries.get(sp)
-                if sp_e is not None and sp_e.is_carbonate_subspecies and p == "DIC":
-                    other_terms.append(f'_{sp.lower()}')
-                else:
-                    spec = self.validator.get_speciation_factor_expr(sp)
-                    other_terms.append(f'c_{p}' if not spec else f'(c_{p} * ({spec}))')
+        has_poc_reactant = any("POC" in p for _, _, p in r_parents)
+        iso_sp_maps = self.validator.derive_isotope_species_maps(r)
+        species_defs_j = getattr(self.validator, "species_defs", {})
 
-            diff_spec = self.validator.get_speciation_factor_expr(orig_sp_diff)
-            spec_factor = f' * ({diff_spec})' if diff_spec else ''
+        def _reactant_conc_expr(sp: str, p: str) -> str:
+            sp_e = self.validator.chem_table.entries.get(sp)
+            if sp_e is not None and sp_e.is_carbonate_subspecies and p == "DIC":
+                return f'_{sp.lower()}'
+            spec = self.validator.get_speciation_factor_expr(sp)
+            return f'c_{p}' if not spec else f'(c_{p} * ({spec}))'
 
-            all_prod = " * ".join(other_terms + lim_terms) if (other_terms or lim_terms) else "1.0"
-            d_var = f"d_{diff_p}_{r_name}"
-            lines.append(f'        {d_var} = {fac_var} * (k_num_{r_name} / {ref_coeff}){spec_factor} * {all_prod}')
-
+        def _emit_kinetic_scatter(
+            col_sp: str,
+            d_var: str,
+            indent: str,
+            allow_iso_self: bool,
+        ) -> None:
             for r_tgt, coeff_r in transport_r_list:
-                if r_tgt == "O2" and "POC" in diff_p:
+                if r_tgt == "O2" and has_poc_reactant:
                     ratio_str = 'float(getattr(mp, "POC_O2_ratio", 1.0))'
-                    lines.append(f'        J[:, idx["{r_tgt}"], idx["{diff_p}"]] -= {ratio_str} * {d_var}')
+                    lines.append(f'{indent}J[:, idx["{r_tgt}"], idx["{col_sp}"]] -= {ratio_str} * {d_var}')
                 else:
-                    lines.append(f'        J[:, idx["{r_tgt}"], idx["{diff_p}"]] -= {coeff_r} * {d_var}')
+                    lines.append(f'{indent}J[:, idx["{r_tgt}"], idx["{col_sp}"]] -= {coeff_r} * {d_var}')
             for p_tgt, coeff_p in transport_p_list:
-                lines.append(f'        J[:, idx["{p_tgt}"], idx["{diff_p}"]] += {coeff_p} * {d_var}')
+                lines.append(f'{indent}J[:, idx["{p_tgt}"], idx["{col_sp}"]] += {coeff_p} * {d_var}')
 
             # Companion isotopes (e.g. 32S, 13C, 15N) — supports multi-pool and multi-atom species
-            iso_sp_maps = self.validator.derive_isotope_species_maps(r)
-            species_defs_j = getattr(self.validator, "species_defs", {})
             for iso_sp_map in iso_sp_maps:
                 iso_r_candidates = self._deduplicate_iso_reactants(kinetic_r, iso_sp_map)
                 if not iso_r_candidates:
@@ -3904,7 +4084,7 @@ class EquationSystemGenerator:
                 for cand_coeff, _orig_sp, pool_parent in iso_r_candidates:
                     pool_coeff = float(tr.transport_reactants.get(pool_parent, cand_coeff))
                     pool_iso = iso_sp_map[pool_parent]
-                    std_name, std_key, std_ratio = self.validator.get_isotope_standard_info(
+                    _std_name, _std_key, std_ratio = self.validator.get_isotope_standard_info(
                         pool_iso, pool_parent
                     )
                     pool_stoich = get_element_stoichiometry(
@@ -3914,28 +4094,71 @@ class EquationSystemGenerator:
                     clip_lo = float(0.5 * pool_stoich)
                     clip_hi = float(1.5 * pool_stoich)
 
-                    if diff_p == pool_parent:
-                        lines.append(f'        if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
-                        lines.append(f'            J[:, idx["{pool_iso}"], idx["{pool_iso}"]] -= {pool_coeff} * {d_var}')
+                    if allow_iso_self and col_sp == pool_parent:
+                        lines.append(f'{indent}if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
+                        lines.append(f'{indent}    J[:, idx["{pool_iso}"], idx["{pool_iso}"]] -= {pool_coeff} * {d_var}')
                         for p_tgt_iso, share in prod_shares.items():
-                            lines.append(f'            if "{p_tgt_iso}" in idx:')
+                            lines.append(f'{indent}    if "{p_tgt_iso}" in idx:')
                             lines.append(
-                                f'                J[:, idx["{p_tgt_iso}"], idx["{pool_iso}"]] += {pool_coeff * share} * {d_var}'
+                                f'{indent}        J[:, idx["{p_tgt_iso}"], idx["{pool_iso}"]] += {pool_coeff * share} * {d_var}'
                             )
                     else:
-                        lines.append(f'        if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
-                        lines.append(f'            _c_{pool_iso} = np.asarray(c["{pool_iso}"].value if hasattr(c["{pool_iso}"], "value") else c["{pool_iso}"])')
+                        lines.append(f'{indent}if "{pool_iso}" in idx and getattr(mp, "isotopes", False):')
                         lines.append(
-                            f'            _f_iso_{pool_iso} = np.clip(np.where(c_{pool_parent} > 1e-12, _c_{pool_iso} / (c_{pool_parent} + 1e-30), {f_iso_default}), {clip_lo}, {clip_hi})'
+                            f'{indent}    _c_{pool_iso} = np.asarray(c["{pool_iso}"].value if hasattr(c["{pool_iso}"], "value") else c["{pool_iso}"])'
                         )
                         lines.append(
-                            f'            J[:, idx["{pool_iso}"], idx["{diff_p}"]] -= {pool_coeff} * {d_var} * _f_iso_{pool_iso}'
+                            f'{indent}    _f_iso_{pool_iso} = np.clip(np.where(c_{pool_parent} > 1e-12, _c_{pool_iso} / (c_{pool_parent} + 1e-30), {f_iso_default}), {clip_lo}, {clip_hi})'
+                        )
+                        lines.append(
+                            f'{indent}    J[:, idx["{pool_iso}"], idx["{col_sp}"]] -= {pool_coeff} * {d_var} * _f_iso_{pool_iso}'
                         )
                         for p_tgt_iso, share in prod_shares.items():
-                            lines.append(f'            if "{p_tgt_iso}" in idx:')
+                            lines.append(f'{indent}    if "{p_tgt_iso}" in idx:')
                             lines.append(
-                                f'                J[:, idx["{p_tgt_iso}"], idx["{diff_p}"]] += {pool_coeff * share} * {d_var} * _f_iso_{pool_iso}'
+                                f'{indent}        J[:, idx["{p_tgt_iso}"], idx["{col_sp}"]] += {pool_coeff * share} * {d_var} * _f_iso_{pool_iso}'
                             )
+
+        for _coeff_diff, orig_sp_diff, diff_p in r_parents:
+            if rxn_order == 1 and diff_p != ref_sp:
+                continue
+            other_r = [
+                (c, sp, p) for c, sp, p in r_parents if p != diff_p
+            ]
+            other_terms = [_reactant_conc_expr(sp, p) for _c, sp, p in other_r]
+
+            diff_spec = self.validator.get_speciation_factor_expr(orig_sp_diff)
+            spec_factor = f' * ({diff_spec})' if diff_spec else ''
+
+            all_prod = " * ".join(other_terms + lim_terms) if (other_terms or lim_terms) else "1.0"
+            d_var = f"d_{diff_p}_{r_name}"
+            lines.append(f'        {d_var} = {fac_var} * (k_num_{r_name} / {ref_coeff}){spec_factor} * {all_prod}')
+            _emit_kinetic_scatter(diff_p, d_var, indent="        ", allow_iso_self=True)
+
+        # Limiter & inhibitor derivatives (product rule for differentiable Monod terms)
+        if lim_meta_entries:
+            if rxn_order == 1:
+                full_r_terms = [
+                    _reactant_conc_expr(sp, p) for _c, sp, p in r_parents if p == ref_sp
+                ]
+            else:
+                full_r_terms = [_reactant_conc_expr(sp, p) for _c, sp, p in r_parents]
+            for l_idx, (_l_var, l_name, d_key, meta) in enumerate(lim_meta_entries):
+                if meta is None:
+                    continue
+                lim_sp = self.validator.get_parent_species(meta["species"])
+                if not self.validator.is_transport_species(lim_sp):
+                    lim_sp = meta["species"]
+                other_lim_terms = [t for j, t in enumerate(lim_terms) if j != l_idx]
+                dlim_var = f"_dlim_{l_idx}_{l_name}_{r_name}"
+                d_var = f"d_lim_{l_idx}_{l_name}_{r_name}"
+                prod_terms = full_r_terms + other_lim_terms + [dlim_var]
+                lines.append(f'        if "{lim_sp}" in idx:')
+                lines.append(f'            {dlim_var} = lim.get("{d_key}", 0.0)')
+                lines.append(
+                    f'            {d_var} = {fac_var} * (k_num_{r_name} / {ref_coeff}) * {" * ".join(prod_terms)}'
+                )
+                _emit_kinetic_scatter(lim_sp, d_var, indent="            ", allow_iso_self=False)
 
         lines.append('')
         return lines
@@ -4034,7 +4257,7 @@ class EquationSystemGenerator:
             '',
             'def compute_chemical_jacobian(c, mp, k, species_names):',
             '    """Evaluate the N x S x S analytical chemical Jacobian J[i, s, m] = dR_s / dC_m.',
-            '    Omits bioenergetic reactions, 0th-order kinetic reactions, and limiter derivatives.',
+            '    Omits bioenergetic reactions, 0th-order kinetic reactions, and non-Monod custom limiter derivatives.',
             '    """',
             '    N = len(c[species_names[0]])',
             '    S = len(species_names)',
@@ -4169,6 +4392,7 @@ class EquationSystemGenerator:
                 main_k, sub_k = base_key.split("_", 1)
                 possible_keys.update([f"{main_k}_implicit_{sub_k}", f"{main_k}_{sub_k}_implicit"])
 
+            monod_meta = parse_monod_limiter(clean_expr)
             has_denom = "1.0 /" in clean_expr
             if has_denom:
                 possible_keys.update([f"{base_key}_explicit", f"{base_key}_inhibit", f"{base_key}_inhib"])
@@ -4179,6 +4403,12 @@ class EquationSystemGenerator:
                         f"{main_k}_inhibit_{sub_k}",
                         f"{main_k}_inhib_{sub_k}",
                     ])
+            if monod_meta is not None:
+                possible_keys.update([
+                    f"{base_key}_d_implicit",
+                    f"{base_key}_d_explicit",
+                    f"{base_key}_d_inhibit",
+                ])
 
             needed_keys = possible_keys.intersection(used_limiters)
             if not needed_keys:
@@ -4226,6 +4456,22 @@ class EquationSystemGenerator:
                                 header_code.append(f'    limiters["{main_k}_inhibit_{sub_k}"] = {inhibit_val}')
                             if f"{main_k}_inhib_{sub_k}" in needed_keys and f"{main_k}_inhib_{sub_k}" not in (f"{base_key}_inhib", f"{main_k}_inhibit_{sub_k}"):
                                 header_code.append(f'    limiters["{main_k}_inhib_{sub_k}"] = {inhibit_val}')
+
+            if monod_meta is not None:
+                m_sp = monod_meta["species"]
+                m_k = monod_meta["k_expr"]
+                g_prime = (
+                    f'np.where(np.asarray(c.{m_sp}.value if hasattr(c.{m_sp}, "value") else c.{m_sp}) > 0.0, 1.0, 0.0)'
+                    if monod_meta["has_max_zero"]
+                    else '1.0'
+                )
+                sq_var = f'({var_name} ** 2)'
+                if f"{base_key}_d_implicit" in needed_keys:
+                    header_code.append(f'    limiters["{base_key}_d_implicit"] = -({g_prime}) * {sq_var}')
+                if f"{base_key}_d_explicit" in needed_keys:
+                    header_code.append(f'    limiters["{base_key}_d_explicit"] = ({g_prime}) * ({m_k}) * {sq_var}')
+                if f"{base_key}_d_inhibit" in needed_keys:
+                    header_code.append(f'    limiters["{base_key}_d_inhibit"] = -({g_prime}) * ({m_k}) * {sq_var}')
 
         header_code.extend([
             '    return limiters',
