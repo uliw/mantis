@@ -24,6 +24,7 @@ def _make_stub_model(limiters: dict, reactions: list[dict]) -> DiageneticModel:
 
 
 def test_standard_monod_limiters_keep_analytical_jacobian():
+    """Standard Monod limiters and inhibitors retain the analytical Jacobian."""
     m = _make_stub_model(
         limiters={
             "O2": "1.0 / (c.O2 + K_O2)",
@@ -44,6 +45,7 @@ def test_standard_monod_limiters_keep_analytical_jacobian():
 
 
 def test_multispecies_bioenergetic_limiter_enables_numerical_jacobian():
+    """Multi-species bioenergetic limiters switch to the numerical Jacobian."""
     m = _make_stub_model(
         limiters={
             "F_T_AOM": (
@@ -69,6 +71,7 @@ def test_multispecies_bioenergetic_limiter_enables_numerical_jacobian():
 
 
 def test_nonlinear_single_species_limiter_enables_numerical_jacobian():
+    """Non-linear single-species limiters (e.g. exp) switch to the numerical Jacobian."""
     m = _make_stub_model(
         limiters={
             "O2_exp": "np.exp(-c.O2 / K_O2)",
@@ -88,6 +91,7 @@ def test_nonlinear_single_species_limiter_enables_numerical_jacobian():
 
 
 def test_zero_order_reaction_with_species_limiter_enables_numerical_jacobian():
+    """Zero-order reactions with species-dependent limiters switch to the numerical Jacobian."""
     m = _make_stub_model(
         limiters={
             "CH4_AOM": "np.maximum(c.CH4, 0.0) / (np.maximum(c.CH4, 0.0) + K_CH4_AOM)",
@@ -108,6 +112,7 @@ def test_zero_order_reaction_with_species_limiter_enables_numerical_jacobian():
 
 
 def test_unused_complex_limiter_does_not_trigger_numerical_jacobian():
+    """Unused complex limiters do not force the numerical Jacobian."""
     m = _make_stub_model(
         limiters={
             "O2": "1.0 / (c.O2 + K_O2)",
@@ -124,3 +129,44 @@ def test_unused_complex_limiter_does_not_trigger_numerical_jacobian():
     )
     requires_num, _reason = m.classify_jacobian_strategy()
     assert requires_num is False
+
+
+def test_non_monod_single_species_limiter_enables_numerical_jacobian():
+    """Non-Monod single-species limiters (e.g. Hill denominator) switch to the numerical Jacobian."""
+    m = _make_stub_model(
+        limiters={
+            "O2_hill": "1.0 / (c.O2**2 + K_O2)",
+        },
+        reactions=[
+            {
+                "reaction_name": "aerobic",
+                "reaction": "POC + O2 -> CO2 + H2O",
+                "k_value_name": "k_poc",
+                "limiters": ["O2_hill"],
+            }
+        ],
+    )
+    requires_num, reason = m.classify_jacobian_strategy()
+    assert requires_num is True
+    assert "O2_hill" in reason
+
+
+def test_external_limiters_file_enables_numerical_jacobian(tmp_path):
+    """External limiters.py files force the numerical Jacobian."""
+    lim_file = tmp_path / "limiters.py"
+    lim_file.write_text("def get_limiters(c, mp):\n    return {}\n", encoding="utf-8")
+    m = _make_stub_model(
+        limiters={"O2": "1.0 / (c.O2 + K_O2)"},
+        reactions=[
+            {
+                "reaction_name": "aerobic",
+                "reaction": "POC + O2 -> CO2 + H2O",
+                "k_value_name": "k_poc",
+                "limiters": ["O2"],
+            }
+        ],
+    )
+    m.limiters_file = lim_file
+    requires_num, reason = m.classify_jacobian_strategy()
+    assert requires_num is True
+    assert "limiters.py" in reason
