@@ -2054,7 +2054,87 @@ def run_non_steady_state_solver_monolithic(
         _, rates_out = diagenetic_reactions(mp_numpy, c_numpy, k, f=f_res_scratch)
         return {s: np.array(val, copy=True) for s, val in rates_out.items()}
 
+    def _compute_fd_chemical_jacobian(
+        u_eval: np.ndarray,
+        dt_step: float,
+        rates_b: dict[str, np.ndarray],
+        out_J: np.ndarray,
+    ) -> np.ndarray:
+        """Compute the N x S x S chemical Jacobian via forward finite differences."""
+        out_J.fill(0.0)
+        eps_rel = 1e-7
+        for m_idx, m_name in enumerate(mono_system.species_names):
+            cm_orig = u_eval[:, m_idx].copy()
+            delta_m = eps_rel * np.maximum(np.abs(cm_orig), 1e-6)
+
+            u_eval[:, m_idx] = cm_orig + delta_m
+            rates_pert = _eval_rates(u_eval, dt_step)
+            u_eval[:, m_idx] = cm_orig
+            c_numpy[m_name].value[:] = cm_orig
+
+            for s_idx, s_name in enumerate(mono_system.species_names):
+                r_p = rates_pert.get(s_name, 0.0)
+                r_b = rates_b.get(s_name, 0.0)
+                if hasattr(r_p, "value"):
+                    r_p = np.asarray(r_p.value)
+                if hasattr(r_b, "value"):
+                    r_b = np.asarray(r_b.value)
+                out_J[:, s_idx, m_idx] = (r_p - r_b) / delta_m
+        # Restore c_numpy and speciation at the unperturbed state
+        _eval_rates(u_eval, dt_step)
+        return out_J
+
+    def _check_analytical_jacobian_vs_fd(
+        u_eval: np.ndarray,
+        dt_step: float,
+        rates_b: dict[str, np.ndarray],
+        J_ana: np.ndarray,
+    ) -> tuple[float, np.ndarray, list[tuple[float, float, str, str, float, float, float]]]:
+        """Compare analytical chemical Jacobian against finite differences at the current state."""
+        J_num = np.empty_like(J_ana)
+        _compute_fd_chemical_jacobian(u_eval, dt_step, rates_b, J_num)
+        z_arr = getattr(mp, "z", None)
+        max_j_num = float(np.max(np.abs(J_num))) if J_num.size else 0.0
+        max_j_ana = float(np.max(np.abs(J_ana))) if J_ana.size else 0.0
+        max_j = max(max_j_num, max_j_ana)
+        sig_thresh = 1e-6 * max_j
+        mismatches: list[tuple[float, float, str, str, float, float, float]] = []
+        max_rel_err = 0.0
+        if max_j > 0.0:
+            abs_diff = np.abs(J_ana - J_num)
+            mag = np.maximum(np.abs(J_ana), np.abs(J_num))
+            sig_mask = mag > sig_thresh
+            if np.any(sig_mask):
+                rel_mat = np.zeros_like(abs_diff)
+                rel_mat[sig_mask] = abs_diff[sig_mask] / np.maximum(mag[sig_mask], 1e-30)
+                max_rel_err = float(np.max(rel_mat))
+                for s_idx, s_name in enumerate(mono_system.species_names):
+                    for m_idx, m_name in enumerate(mono_system.species_names):
+                        col_rel = rel_mat[:, s_idx, m_idx]
+                        idx_max = int(np.argmax(col_rel))
+                        r_val = float(col_rel[idx_max])
+                        if r_val > 0.15:
+                            d_val = float(abs_diff[idx_max, s_idx, m_idx])
+                            depth_m = float(z_arr[idx_max]) if z_arr is not None and idx_max < len(z_arr) else float(idx_max)
+                            mismatches.append((
+                                d_val,
+                                r_val,
+                                s_name,
+                                m_name,
+                                depth_m,
+                                float(J_ana[idx_max, s_idx, m_idx]),
+                                float(J_num[idx_max, s_idx, m_idx]),
+                            ))
+                mismatches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return max_rel_err, J_num, mismatches[:3]
+
     governor_stats = GovernorStats()
+    user_forced_analytical = bool(
+        getattr(mp, "_jacobian_user_forced", False) and not use_numerical_jacobian
+    )
+    jac_self_checked = False
+    consecutive_cutbacks = 0
+    consecutive_slow_steps = 0
     video_dt_sec = parse_time_to_seconds(getattr(mp, "video_dt", None))
     last_video_time = -math.inf
     next_milestone_pct = 10
@@ -2093,7 +2173,7 @@ def run_non_steady_state_solver_monolithic(
         stop_on_steady_state: bool,
         return_specs: Sequence[Any] | None = None,
     ) -> tuple[bool, int, int, list[float]]:
-        nonlocal step, total_time, current_dt, status, last_video_time, next_milestone_pct, total_newton_iters, last_w_used, last_phi_used, last_dphi_dt_used
+        nonlocal step, total_time, current_dt, status, last_video_time, next_milestone_pct, total_newton_iters, last_w_used, last_phi_used, last_dphi_dt_used, jacobian_fn, jac_self_checked, consecutive_cutbacks, consecutive_slow_steps
 
         t_start = total_time
         substeps = 0
@@ -2235,25 +2315,40 @@ def run_non_steady_state_solver_monolithic(
                             mono_system.J_chem[:] = jacobian_fn(
                                 c_numpy, mp_numpy, k, mono_system.species_names
                             )
+                            if not jac_self_checked and (
+                                consecutive_cutbacks >= 3 or consecutive_slow_steps >= 5
+                            ):
+                                jac_self_checked = True
+                                max_rel_err, J_num_chk, top_mis = _check_analytical_jacobian_vs_fd(
+                                    u_curr, current_dt, rates_base, mono_system.J_chem
+                                )
+                                if max_rel_err > 0.15 and top_mis:
+                                    msg_lines = [
+                                        f"[MANTIS WARNING] Analytical chemical Jacobian mismatch detected during Newton stall "
+                                        f"(max relative error = {max_rel_err:.2%}):"
+                                    ]
+                                    for _d_val, r_val, s_n, m_n, depth_m, j_a, j_n in top_mis:
+                                        msg_lines.append(
+                                            f"  dR_{s_n}/dC_{m_n} at z={depth_m:.5f} m: "
+                                            f"analytical={j_a:+.3e}, numerical={j_n:+.3e} (rel_err={r_val:.1%})"
+                                        )
+                                    for line in msg_lines:
+                                        _log(line)
+                                        print(line, flush=True)
+                                    if not user_forced_analytical:
+                                        jacobian_fn = None
+                                        mono_system.J_chem[:] = J_num_chk
+                                        fb_msg = "[MANTIS] Automatically switching to finite-difference chemical Jacobian for the remainder of the run."
+                                        _log(fb_msg)
+                                        print(fb_msg, flush=True)
+                                    else:
+                                        keep_msg = "[MANTIS] Keeping analytical Jacobian because use_numerical_jacobian=False was explicitly requested."
+                                        _log(keep_msg)
+                                        print(keep_msg, flush=True)
                         else:
-                            mono_system.J_chem.fill(0.0)
-                            eps_rel = 1e-7
-                            for m_idx, _m_name in enumerate(mono_system.species_names):
-                                cm = u_curr[:, m_idx]
-                                delta_m = eps_rel * np.maximum(np.abs(cm), 1e-6)
-
-                                u_curr[:, m_idx] += delta_m
-                                rates_pert = _eval_rates(u_curr, current_dt)
-                                u_curr[:, m_idx] -= delta_m
-
-                                for s_idx, s_name in enumerate(mono_system.species_names):
-                                    r_p = rates_pert.get(s_name, 0.0)
-                                    r_b = rates_base.get(s_name, 0.0)
-                                    if hasattr(r_p, "value"):
-                                        r_p = np.asarray(r_p.value)
-                                    if hasattr(r_b, "value"):
-                                        r_b = np.asarray(r_b.value)
-                                    mono_system.J_chem[:, s_idx, m_idx] = (r_p - r_b) / delta_m
+                            _compute_fd_chemical_jacobian(
+                                u_curr, current_dt, rates_base, mono_system.J_chem
+                            )
 
                         # 4 & 5. Assemble and solve linear system for delta_u
                         inv_dt = mono_system.eff_phi_vol / current_dt + mono_system.B_trans
@@ -2397,6 +2492,7 @@ def run_non_steady_state_solver_monolithic(
                     # Step failed: cut dt and retry
                     step_first_attempt = False
                     had_cutback = True
+                    consecutive_cutbacks += 1
                     if getattr(mp, "verbose", False):
                         print(f"  [RETRY step {step} at time={get_time_units(total_time):.2f~P}] {ex}", flush=True)
                     current_dt = max(current_dt * dt_controller.cut_factor, effective_dt_min)
@@ -2411,6 +2507,8 @@ def run_non_steady_state_solver_monolithic(
                     continue
 
             # Step accepted
+            if not had_cutback:
+                consecutive_cutbacks = 0
             governor_stats.total_steps += 1
             phi_old_arr[:] = phi_trial
             mono_system.eff_phi_vol_old[:] = mono_system.eff_phi_vol
@@ -2471,11 +2569,17 @@ def run_non_steady_state_solver_monolithic(
                 if last_iters <= target_optimal_iters:
                     dt_controller._dt = min(current_dt * dt_controller.growth_factor, dt_controller.dt_max)
                     governor_stats.multi_sweep_sweeps += 1
+                    consecutive_slow_steps = 0
                 elif last_iters <= max_acceptable_iters:
                     dt_controller._dt = min(current_dt * 1.05, dt_controller.dt_max)
+                    consecutive_slow_steps = 0
                 else:
                     dt_controller._dt = max(current_dt * 0.85, dt_controller.dt_min)
                     governor_stats.graceful_sweeps += 1
+                    if last_iters >= max(6, max_newton_iters - 3):
+                        consecutive_slow_steps += 1
+                    else:
+                        consecutive_slow_steps = 0
             current_dt = dt_controller._dt
 
             # Milestone reporting
