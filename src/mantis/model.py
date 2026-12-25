@@ -1265,7 +1265,7 @@ class DiageneticModel:
                                     is_rev_sat = (
                                         "<->" in rxn_str_val
                                         or "<=>" in rxn_str_val
-                                        or rxn_type_val == "reversible_saturation"
+                                        or rxn_type_val in ("reversible_saturation", "reversible_equilibrium")
                                         or ("k_value_name" in kv and isinstance(kv["k_value_name"], ast.Dict))
                                     )
                                     for k_str, v_node in kv.items():
@@ -1405,6 +1405,8 @@ class DiageneticModel:
                         pass
 
             # Check if reactions contain mineral saturation
+            # (reversible_equilibrium has an exact analytical Jacobian and does not force numerical Jacobian)
+            _rev_eq_keys = ("rate", "pK_eq", "K_eq", "forward", "backward")
             has_saturation = False
             sat_rxn_name = ""
             for r in getattr(self, "_raw_reactions", []):
@@ -1413,6 +1415,13 @@ class DiageneticModel:
                 rname_low = rname.lower()
                 rstr = r.get("reaction", "")
                 rk = r.get("k_value_name")
+                is_rev_eq = rtype == "reversible_equilibrium" or (
+                    ("<->" in rstr or "<=>" in rstr)
+                    and isinstance(rk, dict)
+                    and any(k in rk for k in _rev_eq_keys)
+                )
+                if is_rev_eq:
+                    continue
                 if (
                     rtype == "reversible_saturation"
                     or "<->" in rstr
