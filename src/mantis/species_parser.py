@@ -465,10 +465,9 @@ def parse_and_validate_species_dict(
             if sp_name in bc_map:
                 bc_map[sp_name]["bot_type"] = bot_type
                 bc_map[sp_name]["bot"] = bot_val
-        elif is_transported and not is_companion:
-            if sp_name in bc_map:
-                bc_map[sp_name]["bot_type"] = "Neumann"
-                bc_map[sp_name]["bot"] = 0.0
+        elif is_transported and not is_companion and sp_name in bc_map:
+            bc_map[sp_name]["bot_type"] = "Neumann"
+            bc_map[sp_name]["bot"] = 0.0
 
     # 4. Synthesize boundary conditions for isotope companion species
     for comp_name, comp_entry in synthesized_companions.items():
