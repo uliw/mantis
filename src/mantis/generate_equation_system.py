@@ -3139,7 +3139,7 @@ class EquationSystemGenerator:
                     k_hs_expr = self._solid_half_sat_expr(solid_half_sat, sp, p_sp, k_obj="k")
                     lines.append(f'        _K_{tag}_sol_{idx} = {k_hs_expr}')
                     lines.append(f'        {f_var} = _c_{p_sp} / (_c_{p_sp} + _K_{tag}_sol_{idx})')
-                    lines.append(f'        {df_var} = np.where(_c_{p_sp} > 0.0, _K_{tag}_sol_{idx} / ((_c_{p_sp} + _K_{tag}_sol_{idx}) ** 2), 0.0)')
+                    lines.append(f'        {df_var} = _K_{tag}_sol_{idx} / ((_c_{p_sp} + _K_{tag}_sol_{idx}) ** 2)')
                 else:
                     if abs(coeff - 1.0) < 1e-9:
                         lines.append(f'        {f_var} = _c_{p_sp}')
@@ -3284,10 +3284,10 @@ class EquationSystemGenerator:
                         f'            _c_i_{dir_tag}_{pool_iso} = np.maximum(np.asarray(c["{pool_iso}"].value if hasattr(c["{pool_iso}"], "value") else c["{pool_iso}"], dtype=np.float64), 0.0)'
                     )
                     lines.append(
-                        f'            _r_over_{dir_tag}_{pool_parent} = np.where(_c_{pool_parent} > 1e-12, {rate_dir_var} / np.maximum(_c_{pool_parent}, 1e-30), 0.0)'
+                        f'            _r_over_{dir_tag}_{pool_parent} = np.where(_c_{pool_parent} > 1e-30, {rate_dir_var} / np.maximum(_c_{pool_parent}, 1e-30), 0.0)'
                     )
                     lines.append(
-                        f'            _f_iso_{dir_tag}_{pool_iso} = np.clip(np.where(_c_{pool_parent} > 1e-12, _c_i_{dir_tag}_{pool_iso} / np.maximum(_c_{pool_parent}, 1e-30), {f_iso_default}), {clip_lo}, {clip_hi})'
+                        f'            _f_iso_{dir_tag}_{pool_iso} = np.clip(np.where(_c_{pool_parent} > 1e-30, _c_i_{dir_tag}_{pool_iso} / np.maximum(_c_{pool_parent}, 1e-30), {f_iso_default}), {clip_lo}, {clip_hi})'
                     )
                     # Derivative w.r.t. pool_iso
                     lines.append(
