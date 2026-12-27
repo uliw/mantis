@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.5] - 2026-12-27
+
+### Added
+
+- **Reversible Equilibrium Reaction Mechanism (`generate_equation_system.py`, `model.py`, `report_generator.py`, `docs/`, `tests/`)**:
+  - Added the `reversible_equilibrium` reaction type with unified-phase basis functions, exact analytical Jacobian generation (including solid-phase species and isotope coupling), and validation for reaction equations, rate constant dictionaries, solid activity settings, and half-saturation constants.
+  - Added simulation report formatting for `reversible_equilibrium` reactions (forward/backward vs. equilibrium constant parameter forms, limiting/inhibiting factors, and unified-phase basis notes).
+  - Documented reversible equilibrium reactions in `docs/Tutorial_2.org` and `docs/Tutorial_2.md`, and added comprehensive tests in `tests/test_reversible_equilibrium.py` (including low solid concentration and isotope Jacobian checks).
+- **Analytical Monod Limiter Derivatives (`generate_equation_system.py`, `model.py`, `tests/`)**:
+  - Added `parse_monod_limiter` and `_resolve_limiter_def` to recognize differentiable Monod limiters (`1/(C + K)`) and include their analytical derivatives in generated Jacobians (for both implicit and explicit limiter forms).
+  - Added tests for analytical limiter Jacobians and numerical Jacobian triggering conditions (`tests/test_analytical_limiter_jacobian.py`, `tests/test_jacobian_strategy_limiters.py`).
+- **Automatic Analytical Jacobian Verification & Fallback (`monolithic_solver.py`)**:
+  - Added automatic finite-difference verification of the analytical chemical Jacobian during solver stalls (tracking consecutive step cutbacks and slow Newton iterations).
+  - When the relative Jacobian mismatch exceeds 15%, the solver automatically switches to a finite-difference chemical Jacobian for the remainder of the run unless `use_numerical_jacobian=False` was explicitly requested.
+- **Bundled Agent Skill & CLI Tool (`src/mantis/data/skills/mantis-skills/`, `.agents/skills/mantis-skills/`, `copy_mantis_skill.py`, `pyproject.toml`, `tests/test_copy_mantis_skill.py`)**:
+  - Added the `mantis-skills` model-setup skill (including references for configuration, diffusion/isotopes, paper-to-model workflows, and reversible kinetics) and the `copy_mantis_skill` / `copy-mantis-skill` CLI entry point to copy the bundled skill into a working directory.
+- **Velde et al. (2016) Explicit Iron Sorption Example (`src/mantis/examples/velde_2016/fe2_explicit/`)**:
+  - Added a new `velde_2016/fe2_explicit` example modeling explicit iron sorption and fast equilibrium instead of a bulk `Fe2_liq + Fe2_sorb` formulation.
+
+### Fixed
+
+- **Limiter Strategy Checks & Second-Order Reaction Warning (`model.py`)**:
+  - Excluded `reversible_equilibrium` reactions from forced numerical Jacobian detection while triggering finite-difference Jacobians for external `limiters.py` files and non-Monod single-species limiters.
+  - Added `_check_second_order_reactant_limiters` to warn when a genuinely second-order reaction uses a limiter dependent on its own reactant (which can cause dimensional mismatches and stiffness), and updated Jacobian strategy handling to respect explicit user configuration.
+- **Rate Calculation Stability (`generate_equation_system.py`)**:
+  - Removed redundant `np.where` guards checking `> 1e-12` where denominators already floor with `np.maximum(..., 1e-30)`.
+- **Boundary Condition Cleanup (`species_parser.py`)**:
+  - Simplified redundant conditional nesting when assigning default Neumann bottom boundary conditions.
+
 ## [0.12.4] - 2026-12-22
 
 ### Added
