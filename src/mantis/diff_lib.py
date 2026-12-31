@@ -4537,10 +4537,7 @@ def _populate_complexation_subspecies(
         else:
             local_ctx = dict(base_ctx)
             _inject_speciation_constants(local_ctx, meta.get("constants"), b_side)
-            try:
-                frac_val = eval(_compile_fraction_expr(str(frac_expr)), local_ctx)
-            except (NameError, LookupError, TypeError, ValueError, ZeroDivisionError):
-                frac_val = None
+            frac_val = eval(_compile_fraction_expr(str(frac_expr)), local_ctx)
         if frac_val is None:
             continue
 

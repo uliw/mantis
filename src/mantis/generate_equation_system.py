@@ -769,6 +769,18 @@ class ReactionSystemValidator:
             except Exception:
                 return False
 
+        def _check_lim_constants(lim_name: str) -> None:
+            resolved = _resolve_limiter_def(self.limiters_defs, lim_name)
+            if resolved is None:
+                return
+            _resolved_key, expr = resolved
+            for m in re.finditer(r"\b(K(?:m|in)?_[A-Za-z0-9_]+)\b", str(expr)):
+                k_const = m.group(1)
+                if k_const not in self.valid_constants:
+                    errors.append(
+                        f"[{rxn_name}] Constant '{k_const}' referenced in limiter '{lim_name}' not found in kinetic_constants."
+                    )
+
         def _check_lim_entry(key_label: str, val: Any):
             if val is None:
                 return
@@ -788,6 +800,8 @@ class ReactionSystemValidator:
                             errors.append(
                                 f"[{rxn_name}] Fatal Error: {key_label} '{lim_name}' is not defined in the limiters specification or reactions file."
                             )
+                        else:
+                            _check_lim_constants(lim_name)
             elif isinstance(val, (list, tuple)):
                 for lim_name in val:
                     if not any(
@@ -797,6 +811,8 @@ class ReactionSystemValidator:
                         errors.append(
                             f"[{rxn_name}] Fatal Error: {key_label} '{lim_name}' is not defined in the limiters specification or reactions file."
                         )
+                    else:
+                        _check_lim_constants(lim_name)
             elif isinstance(val, str):
                 if not any(
                     cand in self.valid_limiters
@@ -805,6 +821,8 @@ class ReactionSystemValidator:
                     errors.append(
                         f"[{rxn_name}] Fatal Error: {key_label} '{val}' is not defined in the limiters specification or reactions file."
                     )
+                else:
+                    _check_lim_constants(val)
             else:
                 errors.append(f"[{rxn_name}] Invalid {key_label} format: {type(val)}.")
 
@@ -844,6 +862,8 @@ class ReactionSystemValidator:
                         errors.append(
                             f"[{rxn_name}] Fatal Error: Isotope fractionation limiter '{lim_name}' is not defined in the limiters specification or reactions file."
                         )
+                    else:
+                        _check_lim_constants(lim_name)
 
             # Validate disproportionation branch isotope mass balance when all branches are specified
             try:
@@ -1921,7 +1941,7 @@ class EquationSystemGenerator:
             f'def {fn_name}(c, k_val, lim, LHS, RHS, RATES, CROSS, mp):',
             doc_line,
             f'    has_solid = {has_solid}',
-            f'    k_num = mp.k.get("{k_name}") if hasattr(mp, "k") else getattr(k_val, "{k_name}", 0.0)',
+            f'    k_num = mp.k["{k_name}"] if hasattr(mp, "k") else getattr(k_val, "{k_name}")',
         ]
 
         def _kinetic_conc_term(sp_tok: str) -> str:
@@ -1964,10 +1984,10 @@ class EquationSystemGenerator:
                 coeff_expr += f' * {_kinetic_conc_term(sp)}'
 
         for l_name in (r.get("limiters") or []):
-            lines.append(f'    _lim_{l_name} = lim.get("{l_name}_implicit", lim.get("{l_name}", 1.0))')
+            lines.append(f'    _lim_{l_name} = lim["{l_name}_implicit"] if "{l_name}_implicit" in lim else lim["{l_name}"]')
             coeff_expr += f' * _lim_{l_name}'
         for i_name in (r.get("inhibitors") or []):
-            lines.append(f'    _inh_{i_name} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            lines.append(f'    _inh_{i_name} = lim["{i_name}_inhibit"] if "{i_name}_inhibit" in lim else lim["{i_name}_inhib"]')
             coeff_expr += f' * _inh_{i_name}'
 
         if rxn_order == 0:
@@ -2065,9 +2085,9 @@ class EquationSystemGenerator:
                         alpha_map_entries: list[str] = []
                         for b_idx, (b_prod_iso, (b_alpha_name, b_lim_name)) in enumerate(branch_fracs.items()):
                             b_alpha_expr = (
-                                f'1.0 + (getattr(mp, "{b_alpha_name}", 1.0) - 1.0) * lim.get("{b_lim_name}_explicit", lim.get("{b_lim_name}", 1.0))'
+                                f'1.0 + (getattr(mp, "{b_alpha_name}") - 1.0) * (lim["{b_lim_name}_explicit"] if "{b_lim_name}_explicit" in lim else lim["{b_lim_name}"])'
                                 if b_lim_name is not None
-                                else f'getattr(mp, "{b_alpha_name}", 1.0)'
+                                else f'getattr(mp, "{b_alpha_name}")'
                             )
                             lines.append(f'        _alpha_{tag}_{b_idx} = {b_alpha_expr}')
                             alpha_map_entries.append(f'"{b_prod_iso}": _alpha_{tag}_{b_idx}')
@@ -2209,7 +2229,7 @@ class EquationSystemGenerator:
             f'def {fn_name}(c, k_val, lim, LHS, RHS, RATES, CROSS, mp):',
             doc_line,
             f'    has_solid = {has_solid}',
-            f'    k_num = mp.k.get("{k_name}") if hasattr(mp, "k") else getattr(k_val, "{k_name}", 0.0)',
+            f'    k_num = mp.k["{k_name}"] if hasattr(mp, "k") else getattr(k_val, "{k_name}")',
         ]
 
         def _kinetic_conc_term(sp_tok: str) -> str:
@@ -2245,7 +2265,7 @@ class EquationSystemGenerator:
                 and f"c.{master_parent}" in raw_lim_expr
             )
             if is_implicit_master:
-                lines.append(f'    _lim_{l_name}_imp = lim.get("{l_name}_implicit", lim.get("{l_name}", 1.0))')
+                lines.append(f'    _lim_{l_name}_imp = lim["{l_name}_implicit"] if "{l_name}_implicit" in lim else lim["{l_name}"]')
                 lines.append(f'    _lim_{l_name}_exp = lim.get("{l_name}_explicit", lim.get("{l_name}", 1.0))')
                 fk_master_terms.append(f'_lim_{l_name}_imp')
                 fk_terms.append(f'_lim_{l_name}_exp')
@@ -2681,18 +2701,18 @@ class EquationSystemGenerator:
             kf_name = k_name["forward"]
             kb_name = k_name["backward"]
             lines.extend([
-                f'    _kf_base = mp.k.get("{kf_name}") if hasattr(mp, "k") and mp.k.get("{kf_name}") is not None else getattr(k_val, "{kf_name}", getattr(mp, "{kf_name}", 0.0))',
-                f'    _kb_base = mp.k.get("{kb_name}") if hasattr(mp, "k") and mp.k.get("{kb_name}") is not None else getattr(k_val, "{kb_name}", getattr(mp, "{kb_name}", 0.0))',
+                f'    _kf_base = mp.k["{kf_name}"] if hasattr(mp, "k") and "{kf_name}" in mp.k else (getattr(k_val, "{kf_name}") if hasattr(k_val, "{kf_name}") else getattr(mp, "{kf_name}"))',
+                f'    _kb_base = mp.k["{kb_name}"] if hasattr(mp, "k") and "{kb_name}" in mp.k else (getattr(k_val, "{kb_name}") if hasattr(k_val, "{kb_name}") else getattr(mp, "{kb_name}"))',
             ])
         else:
             rate_key = k_name["rate"]
             lines.append(
-                f'    _k_eq = mp.k.get("{rate_key}") if hasattr(mp, "k") and mp.k.get("{rate_key}") is not None else getattr(k_val, "{rate_key}", getattr(mp, "{rate_key}", 0.0))'
+                f'    _k_eq = mp.k["{rate_key}"] if hasattr(mp, "k") and "{rate_key}" in mp.k else (getattr(k_val, "{rate_key}") if hasattr(k_val, "{rate_key}") else getattr(mp, "{rate_key}"))'
             )
             if "pK_eq" in k_name:
                 pk_key = k_name["pK_eq"]
                 lines.append(
-                    f'    _pK_eq = mp.k.get("{pk_key}") if hasattr(mp, "k") and mp.k.get("{pk_key}") is not None else getattr(k_val, "{pk_key}", getattr(mp, "{pk_key}", 0.0))'
+                    f'    _pK_eq = mp.k["{pk_key}"] if hasattr(mp, "k") and "{pk_key}" in mp.k else (getattr(k_val, "{pk_key}") if hasattr(k_val, "{pk_key}") else getattr(mp, "{pk_key}"))'
                 )
                 if abs(delta_nu_aq) > 1e-12:
                     lines.append(f'    _K_eq_si = (10.0 ** (-_pK_eq)) * (1000.0 ** ({delta_nu_aq}))')
@@ -2701,7 +2721,7 @@ class EquationSystemGenerator:
             else:
                 keq_key = k_name["K_eq"]
                 lines.append(
-                    f'    _K_eq_si = mp.k.get("{keq_key}") if hasattr(mp, "k") and mp.k.get("{keq_key}") is not None else getattr(k_val, "{keq_key}", getattr(mp, "{keq_key}", 1.0))'
+                    f'    _K_eq_si = mp.k["{keq_key}"] if hasattr(mp, "k") and "{keq_key}" in mp.k else (getattr(k_val, "{keq_key}") if hasattr(k_val, "{keq_key}") else getattr(mp, "{keq_key}"))'
                 )
 
             if abs(delta_nu_h) > 1e-9:
@@ -2729,10 +2749,10 @@ class EquationSystemGenerator:
         # 2. Symmetric limiters and inhibitors (explicit form preserves equilibrium)
         sym_factors: list[str] = []
         for l_name in (r.get("limiters") or []):
-            lines.append(f'    _lim_{l_name} = lim.get("{l_name}_explicit", lim.get("{l_name}", 1.0))')
+            lines.append(f'    _lim_{l_name} = lim["{l_name}_explicit"] if "{l_name}_explicit" in lim else lim["{l_name}"]')
             sym_factors.append(f'_lim_{l_name}')
         for i_name in (r.get("inhibitors") or []):
-            lines.append(f'    _inh_{i_name} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            lines.append(f'    _inh_{i_name} = lim["{i_name}_inhibit"] if "{i_name}_inhibit" in lim else lim["{i_name}_inhib"]')
             sym_factors.append(f'_inh_{i_name}')
 
         if sym_factors:
@@ -3055,7 +3075,7 @@ class EquationSystemGenerator:
             sym_factor_meta.append((var_l, l_name, d_key_l, meta_l))
         for i_name in (r.get("inhibitors") or []):
             var_i = f'_inh_{i_name}'
-            lines.append(f'        {var_i} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            lines.append(f'        {var_i} = lim["{i_name}_inhibit"] if "{i_name}_inhibit" in lim else lim["{i_name}_inhib"]')
             sym_factors.append(var_i)
             resolved_i = _resolve_limiter_def(self.validator.limiters_defs, i_name)
             meta_i = parse_monod_limiter(resolved_i[1]) if resolved_i is not None else None
@@ -3443,9 +3463,9 @@ class EquationSystemGenerator:
             else 'float(getattr(mp, "fes_smooth_epsilon", getattr(mp, "saturation_smooth_epsilon", 0.01)))'
         )
         lines.extend([
-            f'    k_sp = getattr(k_val, "{k_sp_name}", getattr(mp, "{k_sp_name}", 10**-3.5))',
-            f'    k_isp = getattr(k_val, "{k_prec_name}", getattr(mp, "{k_prec_name}", 1.0))',
-            f'    k_isd = getattr(k_val, "{k_diss_name}", getattr(mp, "{k_diss_name}", 0.3))',
+            f'    k_sp = getattr(k_val, "{k_sp_name}") if hasattr(k_val, "{k_sp_name}") else getattr(mp, "{k_sp_name}")',
+            f'    k_isp = getattr(k_val, "{k_prec_name}") if hasattr(k_val, "{k_prec_name}") else getattr(mp, "{k_prec_name}")',
+            f'    k_isd = getattr(k_val, "{k_diss_name}") if hasattr(k_val, "{k_diss_name}") else getattr(mp, "{k_diss_name}")',
         ])
         if abs(h_denom_power) > 1e-9:
             lines.append(
@@ -3719,9 +3739,9 @@ class EquationSystemGenerator:
             else 'float(getattr(mp, "fes_smooth_epsilon", getattr(mp, "saturation_smooth_epsilon", 0.01)))'
         )
         lines.extend([
-            f'        k_min_sp = np.asarray(getattr(k, "{k_sp_name}", getattr(mp, "{k_sp_name}", 10**-3.5)), dtype=np.float64)',
-            f'        k_min_isp = float(getattr(k, "{k_prec_name}", getattr(mp, "{k_prec_name}", 1.0)))',
-            f'        k_min_isd = float(getattr(k, "{k_diss_name}", getattr(mp, "{k_diss_name}", 0.3)))',
+            f'        k_min_sp = np.asarray(getattr(k, "{k_sp_name}") if hasattr(k, "{k_sp_name}") else getattr(mp, "{k_sp_name}"), dtype=np.float64)',
+            f'        k_min_isp = float(getattr(k, "{k_prec_name}") if hasattr(k, "{k_prec_name}") else getattr(mp, "{k_prec_name}"))',
+            f'        k_min_isd = float(getattr(k, "{k_diss_name}") if hasattr(k, "{k_diss_name}") else getattr(mp, "{k_diss_name}"))',
         ])
         if abs(h_denom_power) > 1e-9:
             lines.append(
@@ -4005,7 +4025,7 @@ class EquationSystemGenerator:
         lines = [
             f'    # Reaction: {r_name} ({r.get("reaction", "")})',
             f'    if {" and ".join(conds)}:',
-            f'        _raw_k_{r_name} = mp.k.get("{k_name}") if hasattr(mp, "k") else getattr(k, "{k_name}", 0.0)',
+            f'        _raw_k_{r_name} = mp.k["{k_name}"] if hasattr(mp, "k") else getattr(k, "{k_name}")',
             f'        k_num_{r_name} = np.asarray(_raw_k_{r_name}, dtype=np.float64) if np.ndim(_raw_k_{r_name}) > 0 else float(_raw_k_{r_name})',
         ]
         for p in sorted(all_needed_parents):
@@ -4016,7 +4036,7 @@ class EquationSystemGenerator:
         lim_meta_entries: list[tuple[str, str, str, dict[str, Any] | None]] = []
         for l_name in (r.get("limiters") or []):
             var_l = f'_lim_{l_name}'
-            lines.append(f'        {var_l} = lim.get("{l_name}_implicit", lim.get("{l_name}", 1.0))')
+            lines.append(f'        {var_l} = lim["{l_name}_implicit"] if "{l_name}_implicit" in lim else lim["{l_name}"]')
             lim_terms.append(var_l)
             resolved_l = _resolve_limiter_def(self.validator.limiters_defs, l_name)
             meta_l = parse_monod_limiter(resolved_l[1]) if resolved_l is not None else None
@@ -4025,7 +4045,7 @@ class EquationSystemGenerator:
 
         for i_name in (r.get("inhibitors") or []):
             var_i = f'_inh_{i_name}'
-            lines.append(f'        {var_i} = lim.get("{i_name}_inhibit", lim.get("{i_name}_inhib", 1.0))')
+            lines.append(f'        {var_i} = lim["{i_name}_inhibit"] if "{i_name}_inhibit" in lim else lim["{i_name}_inhib"]')
             lim_terms.append(var_i)
             resolved_i = _resolve_limiter_def(self.validator.limiters_defs, i_name)
             meta_i = parse_monod_limiter(resolved_i[1]) if resolved_i is not None else None
@@ -4367,15 +4387,18 @@ class EquationSystemGenerator:
         ]
 
         # Scan limiter expressions to identify all half-saturation constants (K_*, Km_*, Kin_*)
+        # Only extract constants that are actually defined in valid_constants
         detected_k_constants = set()
         for _lim_name, expr in self.validator.limiters_defs.items():
             for m in re.finditer(r'\b(K(?:m|in)?_[A-Za-z0-9_]+)\b', expr):
-                detected_k_constants.add(m.group(1))
+                k_cand = m.group(1)
+                if k_cand in self.validator.valid_constants:
+                    detected_k_constants.add(k_cand)
 
         # Dynamically extract half-saturation constants without erroneous phase scaling (constants are in native phase units)
         k_extract_lines = []
         for k_name in sorted(detected_k_constants):
-            k_extract_lines.append(f'    {k_name} = getattr(mp, "{k_name}", 0.0)')
+            k_extract_lines.append(f'    {k_name} = getattr(mp, "{k_name}")')
 
         if k_extract_lines:
             header_code.append('    # Dynamically extract half-saturation constants in species native phase units')

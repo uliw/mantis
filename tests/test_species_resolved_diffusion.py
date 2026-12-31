@@ -515,7 +515,7 @@ speciation = {
             "w": "0.1 cm/yr",
             "phi": 0.8,
             "t_end": t_end,
-            "steady_state_tol": 1e-10 if dt is None else 0.0,
+            "steady_state_tolerance": 1e-10 if dt is None else 0.0,
             "solver": "monolithic",
             "species_resolved_diffusion": species_resolved,
             "save_csv": False,
@@ -524,7 +524,7 @@ speciation = {
             "print_info": False,
         }
         if dt is not None:
-            cfg["dt_initial"] = dt
+            cfg["dt_init"] = dt
             cfg["dt_max"] = dt
             cfg["dt_min"] = dt
             cfg["adaptive_dt"] = False

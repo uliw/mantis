@@ -471,7 +471,7 @@ reactions = [
     code = generator.generate_code()
 
     # get_limiters derives SO4_alpha_explicit from the base implicit limiter
-    assert 'K_SO4_alpha = getattr(mp, "K_SO4_alpha", 0.0)' in code
+    assert 'K_SO4_alpha = getattr(mp, "K_SO4_alpha")' in code
     assert 'limiters["SO4_alpha_explicit"] = (c.SO4) * _l_SO4_alpha' in code
     # Reaction function looks up _explicit first
     assert 'lim.get("SO4_alpha_explicit", lim.get("SO4_alpha", 1.0))' in code
@@ -941,3 +941,81 @@ def test_validation_catches_duplicate_reaction_names():
     ]
     errors = validator.validate_reactions(rxns)
     assert any("Duplicate reaction_name" in e for e in errors)
+
+
+def test_validation_catches_missing_limiter_constant(tmp_path: Path):
+    """Missing/mistyped K_* constant in a referenced limiter must fail validation."""
+    rxn_file = tmp_path / "reactions.py"
+    rxn_file.write_text(
+        '''
+limiters = {
+    "S0_stop": "1.0 / (c.H2S_tot + K_H2S_dispro)",
+}
+reactions = [
+    {
+        "reaction_name": "aerobic_fast",
+        "reaction": "POC_fast + O2 -> CO2 + H2O",
+        "k_value_name": "POC_fast",
+        "inhibitors": ["S0_stop"],
+    },
+]
+''',
+        encoding="utf-8",
+    )
+    validator = ReactionSystemValidator(
+        species_path=SPECIES_FILE,
+        constants_path=CONSTANTS_FILE,
+        reactions_path=rxn_file,
+    )
+    rxns = [
+        {
+            "reaction_name": "aerobic_fast",
+            "reaction": "POC_fast + O2 -> CO2 + H2O",
+            "k_value_name": "POC_fast",
+            "inhibitors": ["S0_stop"],
+        },
+    ]
+    errors = validator.validate_reactions(rxns)
+    assert any("K_H2S_dispro" in e for e in errors)
+
+
+def test_speciation_fraction_typo_raises_name_error():
+    """Mistyped constant/variable in speciation fraction expression must raise NameError."""
+    import numpy as np
+
+    from mantis.diff_lib import data_container, evaluate_acid_base_speciation
+
+    c = data_container({"H2S_tot": np.array([1.0])})
+    mp = data_container({
+        "has_dynamic_speciation": True,
+        "species_defs": {
+            "HS": {
+                "phase": "liquid",
+                "equilibrium_of": "H2S_tot",
+                "fraction": "Ka1_typo / (Hplus + Ka1_typo)",
+                "constants": {"Ka1": 1e-7},
+            }
+        },
+        "pH": 7.5,
+    })
+    with pytest.raises(NameError):
+        evaluate_acid_base_speciation(c, mp)
+
+
+def test_configure_rejects_typos_and_invalid_bioturbation_keys():
+    """DiageneticModel.configure must reject close-match typos and unknown bioturbation/bioirrigation keys."""
+    from mantis import DiageneticModel
+
+    model = DiageneticModel(
+        base_dir=SPECIES_FILE.parent,
+        species="species.py",
+        reactions="reactions.py",
+        constants="kinetic_constants_fast.py",
+        experiment="test_cfg_typo",
+    )
+    with pytest.raises(ValueError, match="bioturbation"):
+        model.configure(bioturbations={"BT0": "4 cm^2/yr"})
+    with pytest.raises(ValueError, match="bioturbation"):
+        model.configure(bioturbation={"bt0": "4 cm^2/yr"})
+    with pytest.raises(ValueError, match="bioirrigation"):
+        model.configure(bioirrigation={"bi0": "1.0 / yr"})

@@ -756,6 +756,40 @@ class DiageneticModel:
 
         """
         self._user_configured_keys.update(kwargs.keys())
+        _valid_configure_keys = {
+            "experiment", "plot_name", "state_data", "layout_file", "start_time",
+            "grid_setup", "display_length", "max_depth", "initial_spacing", "dx_min",
+            "t_end", "max_steps", "dt_init", "dt_min", "dt_max",
+            "steady_state_tolerance", "dt_tolerance", "tolerance",
+            "temp", "salinity", "pressure", "w", "advection", "phi",
+            "diffusive_boundary_layer", "dbl", "bioturbation", "bioirrigation",
+            "BT0", "BT_depth", "BT_attenuation", "BT_profile", "BT_solutes",
+            "BI0", "BI_depth", "BI_attenuation", "BI_profile",
+            "species_resolved_diffusion", "bc_overrides",
+            "pH", "carbonate_equilibrium_chemistry", "isotopes",
+            "thermodynamics_file", "activity_model", "dG_atp",
+            "solver", "newton_tol", "newton_norm", "newton_res_tol", "newton_line_search_norm",
+            "max_newton_iters", "newton_target_optimal", "newton_max_acceptable",
+            "use_numerical_jacobian", "blas_threads",
+            "check_reactant_coexistence", "grid_diagnostics", "save_report", "report_dir",
+            "verbose", "force_regen",
+            "video", "video_dt", "video_dpi", "video_workers", "video_queue_size", "video_resume_threshold",
+            "server_mode", "server_waits_for_steady_state", "server_waits_for",
+            "server_returns", "server_socket", "server_timeout",
+        }
+        unknown_keys = sorted(set(kwargs.keys()) - _valid_configure_keys)
+        if unknown_keys:
+            import difflib
+
+            typo_hints = []
+            for uk in unknown_keys:
+                matches = difflib.get_close_matches(uk, _valid_configure_keys, n=1, cutoff=0.8)
+                if matches:
+                    typo_hints.append(f"'{uk}' (did you mean '{matches[0]}'?)")
+            if typo_hints:
+                raise ValueError(
+                    f"Likely typo in configure() parameter(s): {', '.join(typo_hints)}."
+                )
         for key, val in kwargs.items():
             if key in ("video", "video_dt"):
                 if str(val).lower() in ("none", "null", "false"):
@@ -789,6 +823,9 @@ class DiageneticModel:
                     self.p_dict["diffusive_boundary_layer"] = float(val_m)
                     self.p_dict["dbl"] = float(val_m)
             elif key == "bioturbation" and isinstance(val, dict):
+                unknown_bt = sorted(set(val.keys()) - {"BT0", "depth", "attenuation", "decay", "profile", "solutes"})
+                if unknown_bt:
+                    raise ValueError(f"Unknown bioturbation key(s): {unknown_bt}.")
                 c_val = self._convert_value(val)
                 if "BT0" in c_val:
                     self.p_dict["BT0"] = float(c_val["BT0"])
@@ -804,6 +841,9 @@ class DiageneticModel:
                     self.p_dict["BT_solutes"] = bool(c_val["solutes"])
                 self.p_dict["bioturbation"] = c_val
             elif key == "bioirrigation" and isinstance(val, dict):
+                unknown_bi = sorted(set(val.keys()) - {"BI0", "depth", "attenuation", "decay", "profile"})
+                if unknown_bi:
+                    raise ValueError(f"Unknown bioirrigation key(s): {unknown_bi}.")
                 c_val = self._convert_value(val)
                 if "BI0" in c_val:
                     self.p_dict["BI0"] = float(c_val["BI0"])
