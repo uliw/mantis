@@ -130,6 +130,8 @@ if __name__ == "__main__":
         print(f"{k} = {v:.2e}")
 ```
 
+For age-dependent organic matter reactivity (`sed_age`, `AgeProfile`, `AgeScaledExpression`, and bioturbation's effect on `compute_sediment_age`), see [configuration.md](./references/configuration.md).
+
 ### 6. Create Plot Layout & Output (`plot_layout.py`, optional)
 
 Define `liquid_species(...)`, `solid_species(...)`, and `reaction_rates(...)` panels and arrange them in `plot_panels = [[...], [...]]`. Optionally set `comparison_data` and `species_mapping` to overlay reference CSV measurements.

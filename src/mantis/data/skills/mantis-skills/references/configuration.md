@@ -205,6 +205,28 @@ Use for non-mineral reversible equilibria such as `HS + SO <-> S_n + H+`:
 All values in `kinetic_constants: dict` are converted to SI (`m`, `s`, `mol`) via Pint.
 **Always add an inline comment with a citation** (author, year, table/equation, and any unit conversion; explicitly mark values as placeholder/assumed if no source exists) for every kinetic, half-saturation, equilibrium, and fractionation constant.
 
+### Age-Dependent Reactivity (`sed_age`, `AgeProfile`, `AgeScaledExpression`)
+
+Import `sed_age` from `mantis.diff_lib` to scale rate constants by steady-state sediment age `A(z)` [yr] (Middelburg power-law reactivity):
+
+```python
+from mantis.diff_lib import sed_age
+
+age = sed_age(mode="relative", a0=1.0, a=0.21, b=1.22)
+
+kinetic_constants: dict = {
+    "k_POC": age * "0.01 1/year",  # AgeScaledExpression evaluated on model grid (z, w, phi, Db)
+    # Or direct Middelburg rate [1/s]: a * (age + a0)**(-b) / (365.25 * 86400.0)
+    # "k_POC": sed_age(mode="direct", a0=1.0, a=0.21, b=1.22),
+}
+```
+
+- `sed_age(mode="relative", a0=1.0, a=0.21, b=1.22, z=None, w=None, phi=None, Db=None)` returns an `AgeProfile` proxy; `z`, `w`, `phi`, and `Db` are filled automatically from the model when omitted.
+  - `mode="relative"`: dimensionless factor `((age + a0) / a0) ** (-b)` (equals `1.0` at `age = 0`).
+  - `mode="direct"`: apparent rate in SI `[1/s]`: `a * (age + a0) ** (-b) / (365.25 * 86400.0)`.
+- Multiplying an `AgeProfile` by a unit string or number (`age * "0.01 1/year"` or `"0.01 1/year" * age`) returns an `AgeScaledExpression` that converts the base factor via Pint and scales it element-wise by the evaluated `AgeProfile`.
+- **Bioturbation effect on `compute_sediment_age(z, w, phi=None, Db=None)`:** Solves the solid-particle aging equation `d/dz [ -(1 - phi) * Db * dA/dz + (1 - phi) * vs * A ] = 1 - phi` for mean age `A(z)` [yr]. When `Db > 0`, bioturbation mixes older grains up to the surface, yielding a **non-zero mixed-layer age** even near `z = 0` (unlike pure burial where `A(0) = 0`). Account for this elevated surface age when calibrating `a0` and rate prefactors — run `compute_sediment_age(z, w, phi=phi, Db=Db)` directly to inspect `A(z)` first. Bioirrigation only affects solutes and does not change solid age.
+
 Common unit conversions from literature / SedTrace:
 - `1 yr` = `365.25 * 86400 s`
 - `1 mmol/L` = `1 mol/m^3` = `1 mM`
@@ -236,7 +258,7 @@ Available declarative panel helpers in the layout namespace:
 ### Saving Outputs (`result` Methods)
 
 - `df, fqfn = result.save_csv()` — writes concentrations, fluxes, reaction rates, diffusivities, `phi`, `w`, and `pH` (when active) to `<plot_name>.csv`.
-- `result.save_state(filepath=None)` — writes full state arrays to `<plot_name>_state.npz` (usable for restarting via `state_data=...`).
+- `result.save_state(filepath=None)` — writes full state arrays to `<plot_name>_state.npz` (usable for restarting via `state_data=...`). Species arrays (including updated dynamic equilibrium species when `mp` is passed) are stored as **flat top-level keys** matching species names (e.g., `np.load("run_model_state.npz")["SO4"]`). If the target file already exists, it is rotated to `<filename>-old`.
 - `result.plot_summary(layout_file=None, outfile=None)` — renders the declarative layout to `<plot_name>.pdf` by default, or `.svg`/`.png` if specified in `outfile`.
 - `display_length` in `model.configure(...)` (or `--display-length <length>`) sets the plotted column depth for both video frames and PDF summaries.
 
