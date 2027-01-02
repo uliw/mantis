@@ -65,6 +65,7 @@ import pathlib as pl
 import re
 import warnings
 
+from cycler import cycler
 import matplotlib.patches as mpatches
 import matplotlib.pyplot as plt
 import matplotlib.scale as mscale
@@ -93,6 +94,27 @@ __all__ = [
 
 # Maximum number of right y-axes supported per subplot
 MAX_RIGHT_AXES = 10
+
+# Line styles cycled when the color palette wraps around
+_LINESTYLE_CYCLE = ("-", "--", "-.", ":")
+
+
+def _cycle_color_and_linestyle(cmap, color_idx):
+    """Return ``(color, linestyle)`` for ``color_idx``, cycling linestyle on color wrap."""
+    num_colors = getattr(cmap, "N", 10) or 10
+    color = cmap(color_idx % num_colors)
+    cycle_idx = color_idx // num_colors
+    linestyle = _LINESTYLE_CYCLE[cycle_idx % len(_LINESTYLE_CYCLE)]
+    return color, linestyle
+
+
+def _apply_linestyle_prop_cycle(ax):
+    """Configure an axis prop_cycle to cycle linestyles when colors repeat."""
+    prop_keys = plt.rcParams["axes.prop_cycle"].by_key()
+    if "color" in prop_keys and "linestyle" not in prop_keys:
+        ax.set_prop_cycle(
+            cycler(linestyle=list(_LINESTYLE_CYCLE)) * cycler(color=prop_keys["color"])
+        )
 
 
 class SpecConfig(dict):
@@ -499,6 +521,8 @@ def _setup_subplot_axes(ax_main, subplot_config):
     right_axes = []
     current_axis_idx = 0
 
+    _apply_linestyle_prop_cycle(ax_main)
+
     # Potential keys: "right", "right1", "right2", ...
     keys_to_check = ["right"] + [f"right{i}" for i in range(1, MAX_RIGHT_AXES + 1)]
 
@@ -510,6 +534,7 @@ def _setup_subplot_axes(ax_main, subplot_config):
 
             # Create ONE twin axis for this key
             twin_ax = ax_main.twinx()
+            _apply_linestyle_prop_cycle(twin_ax)
             # Position the spine outward based on the axis index (60 points ~ 0.83 inches)
             # The first axis (idx 0) is at the default position ("outward", 0)
             twin_ax.spines.right.set_position(("outward", 60 * current_axis_idx))
@@ -943,16 +968,14 @@ def _build_layout_palette(module, colormap_spec, colormap_override):
     cmap_name = colormap_spec if isinstance(colormap_spec, str) and colormap_spec != "default" else "tab10"
 
     is_species_dict = isinstance(colormap_override, dict) and any(
-        k not in ("color", "lw", "linestyle", "fill_only", "fillonly", "zorder", "alpha", "marker")
+        k not in ("color", "lw", "linestyle", "ls", "fill_only", "fillonly", "zorder", "alpha", "marker")
         for k in colormap_override
     )
 
     try:
         cmap = plt.get_cmap(cmap_name)
-        num_colors = getattr(cmap, "N", 10)
     except Exception:
         cmap = plt.get_cmap("tab10")
-        num_colors = 10
 
     for base, members in entity_groups.items():
         base_st = {}
@@ -1004,9 +1027,12 @@ def _build_layout_palette(module, colormap_spec, colormap_override):
                 else:
                     base_st["color"] = cmap_dict_match
 
-        # Rotate through the colormap
+        # Rotate through the colormap, switching linestyle on each wrap
         if "color" not in base_st:
-            base_st["color"] = cmap(color_idx % num_colors)
+            color, linestyle = _cycle_color_and_linestyle(cmap, color_idx)
+            base_st["color"] = color
+            if "linestyle" not in base_st and "ls" not in base_st:
+                base_st["linestyle"] = linestyle
             color_idx += 1
 
         if "lw" not in base_st:
@@ -1098,9 +1124,11 @@ def _get_species_style(species_name, colormap_spec=None, colormap_override=None,
             cmap_name = colormap_spec if isinstance(colormap_spec, str) and colormap_spec != "default" else "tab10"
             try:
                 cmap = plt.get_cmap(cmap_name)
-                num_colors = getattr(cmap, "N", 10)
-                idx = (color_idx_state[0] if color_idx_state else 0) % num_colors
-                style["color"] = cmap(idx)
+                current_idx = color_idx_state[0] if color_idx_state else 0
+                color, linestyle = _cycle_color_and_linestyle(cmap, current_idx)
+                style["color"] = color
+                if "linestyle" not in style and "ls" not in style:
+                    style["linestyle"] = linestyle
                 if color_idx_state:
                     color_idx_state[0] += 1
             except Exception:
@@ -2578,7 +2606,16 @@ def _get_default_plot_description(df):
         left_plots = []
         for i, col in enumerate(c_cols[:8]):
             sp_name = col[2:]
-            left_plots.append([df[col], sp_name, {"color": f"C{i % 10}"}])
+            left_plots.append(
+                [
+                    df[col],
+                    sp_name,
+                    {
+                        "color": f"C{i % 10}",
+                        "linestyle": _LINESTYLE_CYCLE[(i // 10) % len(_LINESTYLE_CYCLE)],
+                    },
+                ]
+            )
         plot_desc["concentrations"] = {
             "xaxis": [df.z, "Depth [m]"],
             "left": left_plots,
@@ -2591,7 +2628,16 @@ def _get_default_plot_description(df):
         delta_plots = []
         for i, col in enumerate(d_cols[:8]):
             d_name = col
-            delta_plots.append([df[col], d_name, {"color": f"C{(i + 2) % 10}"}])
+            delta_plots.append(
+                [
+                    df[col],
+                    d_name,
+                    {
+                        "color": f"C{(i + 2) % 10}",
+                        "linestyle": _LINESTYLE_CYCLE[(i // 10) % len(_LINESTYLE_CYCLE)],
+                    },
+                ]
+            )
         plot_desc["isotopes"] = {
             "xaxis": [df.z, "Depth [m]"],
             "left": delta_plots,
@@ -2603,7 +2649,16 @@ def _get_default_plot_description(df):
         rate_plots = []
         for i, col in enumerate(f_cols[:8]):
             r_name = col[2:]
-            rate_plots.append([df[col], r_name, {"color": f"C{i % 10}"}])
+            rate_plots.append(
+                [
+                    df[col],
+                    r_name,
+                    {
+                        "color": f"C{i % 10}",
+                        "linestyle": _LINESTYLE_CYCLE[(i // 10) % len(_LINESTYLE_CYCLE)],
+                    },
+                ]
+            )
         plot_desc["rates"] = {
             "xaxis": [df.z, "Depth [m]"],
             "left": rate_plots,
