@@ -255,6 +255,14 @@ def generate_simulation_report(
         "pdf_plot": _clean_fname(f"{mp.plot_name}.pdf"),
     }
 
+    grid_auto_refined = bool(getattr(mp, "grid_auto_refined", False))
+    refine_passes = int(getattr(mp, "grid_auto_refine_passes", 0))
+    init_n = int(getattr(mp, "initial_grid_points", len(result.z)))
+    refine_status = (
+        f"Yes ({refine_passes} {'pass' if refine_passes == 1 else 'passes'}: {init_n} -> {len(result.z)} cells)"
+        if grid_auto_refined
+        else "No"
+    )
     meta_rows = [
         {"Parameter": "Simulation Name", "Value": str(getattr(mp, "plot_name", "mantis_sim"))},
         {"Parameter": "Run Date", "Value": str(run_date_str)},
@@ -265,6 +273,8 @@ def generate_simulation_report(
         {"Parameter": "Convergence Status", "Value": str(getattr(result, "converged", "Yes"))},
         {"Parameter": "Grid Points (N)", "Value": str(len(result.z))},
         {"Parameter": "Domain Length", "Value": f"{float(result.z[-1]):.4f} m"},
+        {"Parameter": "Grid Auto-Refined", "Value": refine_status},
+        {"Parameter": "Grid Setup", "Value": repr(getattr(mp, "grid_setup", None))},
     ]
     for ik, iv in input_files.items():
         if iv:
@@ -738,7 +748,15 @@ def generate_simulation_report(
             f.write(f"  Wall Time       : {wall_time:.3f} s\n")
             f.write(f"  Grid Points (N) : {len(result.z)}\n")
             f.write(f"  Domain Depth    : {float(result.z[-1]):.4f} m\n")
-            f.write(f"  Convergence     : {getattr(result, 'converged', 'Yes')}\n\n")
+            f.write(f"  Convergence     : {getattr(result, 'converged', 'Yes')}\n")
+            f.write(f"  Grid Auto-Refined : {refine_status}\n")
+            final_grid_setup = getattr(mp, "grid_setup", None)
+            if final_grid_setup:
+                from mantis.diff_lib import format_grid_setup_lines
+
+                for line in format_grid_setup_lines(final_grid_setup, indent="  "):
+                    f.write(f"{line}\n")
+            f.write("\n")
 
             if has_isotopes and table7_rows:
                 f.write("======================================================================\n")
