@@ -116,3 +116,108 @@ def test_reactant_coexistence_broad_solid_liquid_front_no_false_warning():
     assert fe_hs["n_cells"] >= 50
     assert fe_hs["peak_flux_fraction"] < 0.05
     assert not fe_hs["is_warning"]
+
+
+def test_reactant_coexistence_deep_smtz_uses_recommend_grid_setup(capsys):
+    """Deep sharp SMTZ with trace surface CH4 localizes front_bounds and prints optimized grid_setup."""
+    from mantis.diff_lib import recommend_grid_setup
+
+    # 40 m core: fine top 4 cm, grading to ~25 cm around 15 m and 60 cm near bottom
+    z_top = np.arange(0.000025, 0.005, 0.00005)
+    z_mid = np.geomspace(0.0055, 14.0, 120)
+    z_deep = np.arange(14.25, 40.0, 0.25)
+    z = np.concatenate([z_top, z_mid, z_deep])
+
+    # Shallow well-resolved O2 + H2S front at 0.3 cm
+    o2 = 0.28 * 0.5 * (1.0 - np.tanh((z - 0.003) / 0.0003))
+    h2s = 0.01 * 0.5 * (1.0 + np.tanh((z - 0.003) / 0.0003))
+
+    # Deep sharp SMTZ at 15.0 m, plus trace CH4 = 1e-6 mM near z = 0
+    so4 = 28.2 * 0.5 * (1.0 - np.tanh((z - 15.0) / 0.12))
+    ch4 = 10.0 * 0.5 * (1.0 + np.tanh((z - 15.0) / 0.12)) + 1e-6 * np.exp(-z / 0.5)
+
+    c = {"O2": o2, "H2S_tot": h2s, "SO4": so4, "CH4": ch4}
+    k = {"H2S_tot_O2": 3.17e-1, "k_AOM": 6.57e-6}
+    d_mol = {"O2": 1.2e-9, "H2S_tot": 1.0e-9, "SO4": 6.0e-10, "CH4": 8.0e-10}
+
+    results = check_reactant_coexistence(z, c, k=k, D_mol=d_mol, verbose=True)
+    out = capsys.readouterr().out
+
+    smtz = next(r for r in results if "Methane Oxidation by SO4" in r["name"])
+    assert smtz["front_bounds"][0] > 10.0, f"Expected localized deep front, got {smtz['front_bounds']}"
+    assert smtz["front_bounds"][1] < 20.0
+    assert smtz["is_warning"]
+    assert "Action recommended: Update grid_setup" in out
+    assert "grid_setup=[" in out
+    assert "refine the mesh around z =" not in out
+
+    rec = recommend_grid_setup(z, results, verbose=False, force=True, refine_only=True)
+    assert rec is not None
+    assert rec["n_recommended"] < 3000, f"Unexpectedly huge grid: {rec['n_recommended']}"
+
+    # Verify refine_only + physical-distance grading preserves fine top/suboxic spacing
+    from mantis.diff_lib import make_grid_from_sections
+
+    _, z_new = make_grid_from_sections(rec["grid_setup"], verbose=False)
+    dz_new = np.diff(z_new)
+    top_mask = z_new[:-1] < 0.04
+    assert np.all(dz_new[top_mask] < 0.005), f"Top/suboxic spacing coarsened excessively: max={dz_new[top_mask].max()}"
+
+
+def test_save_and_read_state_interpolates_across_grids(tmp_path):
+    """save_state stores _z and read_state interpolates species profiles onto a different grid."""
+    from mantis.diff_lib import read_state, save_state
+
+    z_old = np.linspace(0.0, 10.0, 51)
+    c_old = data_container({"SO4": 28.0 - 2.0 * z_old, "CH4": 0.5 * z_old})
+    mp_old = data_container({"z": z_old})
+    state_file = tmp_path / "state_with_z.npz"
+    save_state(c_old, state_file, mp=mp_old)
+
+    with np.load(state_file) as data:
+        assert "_z" in data.files
+        np.testing.assert_allclose(data["_z"], z_old)
+
+    # Interpolate onto a finer, shifted grid
+    z_new = np.linspace(0.0, 10.0, 101)
+    c_new = data_container({"SO4": np.zeros_like(z_new), "CH4": np.zeros_like(z_new)})
+    loaded = read_state(c_new, state_file, z=z_new)
+    assert loaded is True
+    np.testing.assert_allclose(c_new["SO4"], 28.0 - 2.0 * z_new, atol=1e-12)
+    np.testing.assert_allclose(c_new["CH4"], 0.5 * z_new, atol=1e-12)
+
+    # Legacy file without _z loads cleanly when lengths match
+    legacy_file = tmp_path / "state_legacy.npz"
+    np.savez_compressed(legacy_file, SO4=c_old["SO4"], CH4=c_old["CH4"])
+    c_same = data_container({"SO4": np.zeros_like(z_old), "CH4": np.zeros_like(z_old)})
+    assert read_state(c_same, legacy_file, z=z_old) is True
+    np.testing.assert_allclose(c_same["SO4"], c_old["SO4"])
+
+    # Legacy file without _z rescales by normalized index when grid lengths differ
+    c_rescaled = data_container({"SO4": np.zeros_like(z_new), "CH4": np.zeros_like(z_new)})
+    assert read_state(c_rescaled, legacy_file, z=z_new) is True
+    np.testing.assert_allclose(c_rescaled["SO4"], 28.0 - 2.0 * z_new, atol=1e-12)
+
+    # Domain length change with _z: shorter domain truncates, longer domain extends with bottom value
+    z_short = np.linspace(0.0, 5.0, 26)
+    c_short = data_container({"SO4": np.zeros_like(z_short), "CH4": np.zeros_like(z_short)})
+    assert read_state(c_short, state_file, z=z_short) is True
+    np.testing.assert_allclose(c_short["SO4"], 28.0 - 2.0 * z_short, atol=1e-12)
+
+    z_long = np.linspace(0.0, 15.0, 76)
+    c_long = data_container({"SO4": np.zeros_like(z_long), "CH4": np.zeros_like(z_long)})
+    assert read_state(c_long, state_file, z=z_long) is True
+    np.testing.assert_allclose(c_long["SO4"][z_long >= 10.0], 8.0, atol=1e-12)
+
+
+def test_auto_refine_grid_configure_defaults_and_override(tmp_path):
+    """auto_refine_grid is enabled by default and configurable via DiageneticModel.configure."""
+    from mantis import DiageneticModel
+
+    model = DiageneticModel(base_dir=tmp_path)
+    assert model.p_dict["auto_refine_grid"] is True
+    assert model.p_dict["max_auto_refinements"] == 2
+
+    model.configure(auto_refine_grid=False, max_auto_refinements=3)
+    assert model.p_dict["auto_refine_grid"] is False
+    assert model.p_dict["max_auto_refinements"] == 3
