@@ -526,6 +526,8 @@ class DiageneticModel:
             "newton_max_acceptable": 8,
             "use_numerical_jacobian": False,
             "blas_threads": None,
+            "auto_refine_grid": True,
+            "max_auto_refinements": 2,
 
             # External-process server mode
             "server_mode": False,
@@ -729,6 +731,8 @@ class DiageneticModel:
             * ``use_numerical_jacobian`` (bool, default=False): Fall back to finite-difference numerical Jacobian.
             * ``blas_threads`` (int or None, default=None): Max BLAS/LAPACK threads during linear solves (``None`` = auto policy).
             * ``check_reactant_coexistence`` (bool, default=True): Verify mutual exclusivity of designated reactants after the run.
+            * ``auto_refine_grid`` (bool, default=True): Automatically refine ``grid_setup``, interpolate the state onto the new grid, and re-run when numerical reactant co-existence is detected.
+            * ``max_auto_refinements`` (int, default=2): Maximum number of automatic grid refinement passes per ``run()``.
             * ``grid_diagnostics`` (bool, default=False): Force printing the post-simulation grid coarsening report even if cell savings are <= 35%.
             * ``save_report`` (bool, default=True): Automatically save simulation report files after ``run()``.
             * ``report_dir`` (str or Path, optional): Output directory for generated simulation reports.
@@ -771,7 +775,8 @@ class DiageneticModel:
             "solver", "newton_tol", "newton_norm", "newton_res_tol", "newton_line_search_norm",
             "max_newton_iters", "newton_target_optimal", "newton_max_acceptable",
             "use_numerical_jacobian", "blas_threads",
-            "check_reactant_coexistence", "grid_diagnostics", "save_report", "report_dir",
+            "check_reactant_coexistence", "auto_refine_grid", "max_auto_refinements",
+            "grid_diagnostics", "save_report", "report_dir",
             "verbose", "force_regen",
             "video", "video_dt", "video_dpi", "video_workers", "video_queue_size", "video_resume_threshold",
             "server_mode", "server_waits_for_steady_state", "server_waits_for",
@@ -812,6 +817,10 @@ class DiageneticModel:
                 self.p_dict["dt_tolerance"] = f_val
             elif key == "check_reactant_coexistence":
                 self.p_dict["check_reactant_coexistence"] = bool(val)
+            elif key == "auto_refine_grid":
+                self.p_dict["auto_refine_grid"] = bool(val)
+            elif key == "max_auto_refinements":
+                self.p_dict["max_auto_refinements"] = max(0, int(val))
             elif key == "grid_diagnostics":
                 self.p_dict["grid_diagnostics"] = bool(val)
             elif key in ("diffusive_boundary_layer", "dbl"):
@@ -3258,7 +3267,7 @@ class DiageneticModel:
 
         # Restore state if specified
         if self.mp.state_data:
-            read_state(c, self.mp.state_data)
+            read_state(c, self.mp.state_data, z=z)
 
         # Evaluate equilibrium acid-base/complexation sub-species under fixed pH before solver snapshots c_numpy
         if not is_carbonate and getattr(self.mp, "has_dynamic_speciation", False):
@@ -3328,83 +3337,165 @@ class DiageneticModel:
         if override_kwargs:
             self.configure(**override_kwargs)
 
-        self.setup()
-
         # Record simulation start metrics
+        import tempfile
         import time
         from datetime import datetime
 
         run_start_datetime = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        self.mp.run_start_time = run_start_datetime
         cpu_start = time.process_time()
         wall_start = time.perf_counter()
 
-        plotter = None
-        video_dt = getattr(self.mp, "video_dt", None)
-        if plot_queue is None and video_dt is not None:
-            if not self.layout_file.exists():
-                self._exit_with_missing_file_error(self._orig_layout, "plot layout file (required for video recording)")
-            output_path = f"{self.mp.plot_name}.pdf"
-            video_path = os.path.abspath(f"{self.mp.plot_name}.mp4")
-            plotter = LivePlotter(
-                layout_path=self.mp.layout_file,
-                display_length=self.mp.display_length,
-                output_path=output_path,
-                video_path=video_path,
-                gui=False,
-                max_queue_size=getattr(self.mp, "video_queue_size", 100),
-                resume_threshold=getattr(self.mp, "video_resume_threshold", 50),
-                video_dpi=getattr(self.mp, "video_dpi", 120),
-                video_workers=getattr(self.mp, "video_workers", None),
-            )
-            plotter.start()
-            plot_queue = plotter.queue
+        orig_state_data = self.p_dict.get("state_data")
+        max_refinements = max(0, int(self.p_dict.get("max_auto_refinements", 2)))
+        initial_grid_points: int | None = None
+        auto_refine_passes = 0
+        step = 0
+        diag_rxn_func = None
 
         try:
-            diag_rxn_func = self.mp.reactions_module.diagenetic_reactions
+            with tempfile.TemporaryDirectory() as tmpdir:
+                for refine_iter in range(max_refinements + 1):
+                    self.setup()
+                    if refine_iter == 0:
+                        initial_grid_points = len(self.mp.z)
+                    self.mp.run_start_time = run_start_datetime
 
-            def default_equilibrium_reactions(mp, c, k, f, RATES, dt):
-                inst_rxns = getattr(mp, "instantenous_reactions", [])
-                for r in inst_rxns:
-                    sig = inspect.signature(r[0])
-                    if "f" in sig.parameters:
-                        r[0](c, r[1], mp, dt, RATES, f=f)
-                    else:
-                        r[0](c, r[1], mp, dt, RATES)
-                return f, RATES
+                    plotter = None
+                    video_dt = getattr(self.mp, "video_dt", None)
+                    active_plot_queue = plot_queue
+                    if active_plot_queue is None and video_dt is not None:
+                        if not self.layout_file.exists():
+                            self._exit_with_missing_file_error(
+                                self._orig_layout,
+                                "plot layout file (required for video recording)",
+                            )
+                        output_path = f"{self.mp.plot_name}.pdf"
+                        video_path = os.path.abspath(f"{self.mp.plot_name}.mp4")
+                        plotter = LivePlotter(
+                            layout_path=self.mp.layout_file,
+                            display_length=self.mp.display_length,
+                            output_path=output_path,
+                            video_path=video_path,
+                            gui=False,
+                            max_queue_size=getattr(self.mp, "video_queue_size", 100),
+                            resume_threshold=getattr(self.mp, "video_resume_threshold", 50),
+                            video_dpi=getattr(self.mp, "video_dpi", 120),
+                            video_workers=getattr(self.mp, "video_workers", None),
+                        )
+                        plotter.start()
+                        active_plot_queue = plotter.queue
 
-            step, max_change = run_solver(
-                self.mp,
-                self._c,
-                self._species_all,
-                self._species_transport,
-                self._k,
-                diag_rxn_func,
-                default_equilibrium_reactions,
-                self._mesh,
-                self._D_mol,
-                self._bc_map,
-                self.mp.z,
-                plot_queue=plot_queue,
-            )
+                    try:
+                        diag_rxn_func = self.mp.reactions_module.diagenetic_reactions
+
+                        def default_equilibrium_reactions(mp, c, k, f, RATES, dt):
+                            inst_rxns = getattr(mp, "instantenous_reactions", [])
+                            for r in inst_rxns:
+                                sig = inspect.signature(r[0])
+                                if "f" in sig.parameters:
+                                    r[0](c, r[1], mp, dt, RATES, f=f)
+                                else:
+                                    r[0](c, r[1], mp, dt, RATES)
+                            return f, RATES
+
+                        step, max_change = run_solver(
+                            self.mp,
+                            self._c,
+                            self._species_all,
+                            self._species_transport,
+                            self._k,
+                            diag_rxn_func,
+                            default_equilibrium_reactions,
+                            self._mesh,
+                            self._D_mol,
+                            self._bc_map,
+                            self.mp.z,
+                            plot_queue=active_plot_queue,
+                        )
+                    finally:
+                        if plotter:
+                            plotter.stop()
+
+                    # Run post-simulation reactant coexistence diagnostic by default
+                    fronts = None
+                    if getattr(self.mp, "check_reactant_coexistence", True):
+                        try:
+                            from .diff_lib import check_reactant_coexistence
+
+                            fronts = check_reactant_coexistence(
+                                mesh_or_z=self._mesh,
+                                c=self._c,
+                                k=self._k,
+                                D_mol=self._D_mol,
+                                verbose=True,
+                                force_grid_report=bool(
+                                    getattr(self.mp, "grid_diagnostics", False)
+                                ),
+                                current_grid_setup=self.mp.grid_setup,
+                            )
+                        except Exception as e:
+                            print(f"[Warning] Reactant coexistence diagnostic failed: {e}")
+
+                    has_warnings = bool(fronts and any(r.get("is_warning") for r in fronts))
+                    can_refine = (
+                        has_warnings
+                        and getattr(self.mp, "auto_refine_grid", True)
+                        and refine_iter < max_refinements
+                        and getattr(self.mp, "max_steps", None) != 0
+                        and not getattr(self.mp, "server_mode", False)
+                    )
+                    if can_refine:
+                        try:
+                            from .diff_lib import recommend_grid_setup, save_state
+
+                            rec = recommend_grid_setup(
+                                mesh_or_z=self._mesh,
+                                front_results=fronts,
+                                verbose=False,
+                                force=True,
+                                refine_only=True,
+                                current_grid_setup=self.mp.grid_setup,
+                            )
+                            if (
+                                rec is not None
+                                and rec.get("grid_setup")
+                                and rec["n_recommended"] <= max(5000, 4 * rec["n_current"])
+                                and rec["grid_setup"] != self.mp.grid_setup
+                            ):
+                                tmp_state = Path(tmpdir) / f"auto_refine_state_{refine_iter}.npz"
+                                save_state(self._c, tmp_state, mp=self.mp)
+                                print(
+                                    f"[MANTIS] Auto-refining grid (pass {refine_iter + 1}/{max_refinements}): "
+                                    f"{rec['n_current']} -> {rec['n_recommended']} cells. "
+                                    "Interpolating state onto new grid and re-running..."
+                                )
+                                self.p_dict["grid_setup"] = rec["grid_setup"]
+                                self.p_dict["state_data"] = str(tmp_state)
+                                auto_refine_passes += 1
+                                continue
+                        except Exception as e:
+                            print(f"[Warning] Automatic grid refinement skipped: {e}")
+
+                    break
         finally:
-            if plotter:
-                plotter.stop()
+            self.p_dict["state_data"] = orig_state_data
 
-        # Run post-simulation reactant coexistence diagnostic by default
-        if getattr(self.mp, "check_reactant_coexistence", True):
-            try:
-                from .diff_lib import check_reactant_coexistence
-                check_reactant_coexistence(
-                    mesh_or_z=self._mesh,
-                    c=self._c,
-                    k=self._k,
-                    D_mol=self._D_mol,
-                    verbose=True,
-                    force_grid_report=bool(getattr(self.mp, "grid_diagnostics", False)),
-                )
-            except Exception as e:
-                print(f"[Warning] Reactant coexistence diagnostic failed: {e}")
+        self.mp.grid_auto_refined = auto_refine_passes > 0
+        self.mp.grid_auto_refine_passes = auto_refine_passes
+        self.mp.initial_grid_points = (
+            initial_grid_points if initial_grid_points is not None else len(self.mp.z)
+        )
+        if auto_refine_passes > 0:
+            from .diff_lib import format_grid_setup_lines
+
+            pass_word = "pass" if auto_refine_passes == 1 else "passes"
+            lines = [
+                f"\n[MANTIS] Final Auto-Refined Grid Summary "
+                f"({auto_refine_passes} {pass_word}: {self.mp.initial_grid_points} -> {len(self.mp.z)} cells):"
+            ]
+            lines.extend(format_grid_setup_lines(self.mp.grid_setup, indent="  "))
+            print("\n".join(lines))
 
         max_steps = getattr(self.mp, "max_steps", None)
         converged = "Yes" if (max_steps is None or step < max_steps) else "No"
