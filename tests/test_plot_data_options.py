@@ -246,3 +246,43 @@ def test_species_delta_thresholding():
     assert not np.isnan(d_sol[2])
 
 
+def test_default_prop_cycle_dashed_after_ten_series(tmp_path):
+    """Manual plot_description series without explicit styles repeat colors with dashed lines after 10."""
+    z = np.linspace(0, 1, 20)
+    data = {"z": z}
+    left = []
+    for i in range(12):
+        col = f"s{i}"
+        data[col] = np.full_like(z, float(i + 1))
+        left.append([data[col], col, {}])
+    df = pd.DataFrame(data)
+
+    plot_description = {
+        "panel1": {
+            "xaxis": [df.z, "Depth [m]"],
+            "left": left,
+        }
+    }
+
+    outfile = tmp_path / "prop_cycle_dashed.pdf"
+    fig, axes = plot(
+        df,
+        display_length=1.0,
+        outfile=outfile,
+        show=False,
+        plot_description=plot_description,
+        keep_open=True,
+    )
+    try:
+        lines = axes[0].get_lines()
+        assert len(lines) == 12
+        for i in range(10):
+            assert lines[i].get_linestyle() == "-"
+        assert lines[10].get_linestyle() == "--"
+        assert lines[11].get_linestyle() == "--"
+        assert lines[10].get_color() == lines[0].get_color()
+        assert lines[11].get_color() == lines[1].get_color()
+    finally:
+        plt.close(fig)
+
+

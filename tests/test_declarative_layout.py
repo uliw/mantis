@@ -853,6 +853,98 @@ plot_panels = [
         assert "SO$_{4}$" in p2["right1"][0][1]
 
 
+def test_palette_repeats_colors_with_dashed_lines_after_ten_species():
+    """Verify colors repeat with dashed (then dash-dot) lines beyond 10 species."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    z = np.linspace(0, 1, 20)
+    data = {"z": z, "phi": 0.8 * np.ones_like(z)}
+    species_names = [f"S{i}" for i in range(22)]
+    for i, sp in enumerate(species_names):
+        data[f"c_{sp}"] = np.full_like(z, float(i + 1))
+    data["f_S10"] = np.full_like(z, 1e-7)
+    data["d34S_S10"] = np.full_like(z, 20.0)
+    df = pd.DataFrame(data)
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        layout_content = f"""
+liquid_species = {{
+    "scale": "linear",
+    "species": {species_names!r},
+}}
+reaction_rates = {{
+    "species": ["S10"],
+}}
+isotopes = {{
+    "species": ["d34S_S10"],
+}}
+"""
+        layout_path = os.path.join(tmpdir, "plot_layout.py")
+        with open(layout_path, "w") as f:
+            f.write(layout_content)
+
+        plt_desc = load_layout_from_file(df, layout_path)
+        liq_series = plt_desc["first_subplot"]["left"]
+        assert len(liq_series) == 22
+
+        for k in range(10):
+            assert liq_series[k][2]["linestyle"] == "-"
+            assert liq_series[10 + k][2]["linestyle"] == "--"
+            assert liq_series[10 + k][2]["color"] == liq_series[k][2]["color"]
+
+        for k in range(2):
+            assert liq_series[20 + k][2]["linestyle"] == "-."
+            assert liq_series[20 + k][2]["color"] == liq_series[k][2]["color"]
+
+        # Related rate and isotope series share both color and dashed linestyle with S10
+        s10_style = liq_series[10][2]
+        rate_s10_style = plt_desc["second_subplot"]["left"][0][2]
+        iso_s10_style = plt_desc["third_subplot"]["left"][0][2]
+        assert rate_s10_style["color"] == s10_style["color"]
+        assert rate_s10_style["linestyle"] == "--"
+        assert iso_s10_style["color"] == s10_style["color"]
+        assert iso_s10_style["linestyle"] == "--"
+
+        # Rendered matplotlib lines match solid (0..9) and dashed (10..19)
+        fig, axes = plot(
+            df,
+            display_length=1.0,
+            outfile=os.path.join(tmpdir, "out.pdf"),
+            show=False,
+            plot_description=plt_desc,
+            keep_open=True,
+        )
+        try:
+            lines = axes[0].get_lines()
+            assert len(lines) == 22
+            for k in range(10):
+                assert lines[k].get_linestyle() == "-"
+                assert lines[10 + k].get_linestyle() == "--"
+                assert lines[10 + k].get_color() == lines[k].get_color()
+        finally:
+            plt.close(fig)
+
+        # Explicit linestyle override (without color override) is preserved
+        override_layout = f"""
+colormap_override = {{
+    "S11": {{"linestyle": ":"}},
+}}
+liquid_species = {{
+    "scale": "linear",
+    "species": {species_names!r},
+}}
+"""
+        override_path = os.path.join(tmpdir, "plot_layout_override.py")
+        with open(override_path, "w") as f:
+            f.write(override_layout)
+
+        override_desc = load_layout_from_file(df, override_path)
+        assert override_desc["first_subplot"]["left"][11][2]["linestyle"] == ":"
+
+
 
 
 
