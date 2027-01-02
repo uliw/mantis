@@ -1077,7 +1077,7 @@ species_mapping = {
    - **Reaction Rates (`reaction_rates`)**: Converted from baseline $\text{mol}/(\text{m}^3 \cdot \text{s})$ to any target rate unit (e.g. `"nmol/(cm^3*d)"`, `"umol/(cm^3*d)"`, `"mmol/(m^3*yr)"`).
 
 3. **Unified Color Palette Across Panels**:
-   Plot elements that relate to the same chemical entity share the exact same color throughout the entire figure. For example, `SO4` in porewater, `SO4` in reaction rates, and `d34S_SO4` in isotopes all automatically share the same color. Colors are assigned generically by cycling through `tab10` (or your chosen `colormap`).
+   Plot elements that relate to the same chemical entity share the exact same color throughout the entire figure. For example, `SO4` in porewater, `SO4` in reaction rates, and `d34S_SO4` in isotopes all automatically share the same color. Colors are assigned generically by cycling through `tab10` (or your chosen `colormap`). Once the number of species exceeds the colormap's colors (10 for `tab10`), the colors repeat using dashed lines (`--`, then `-.`, `:`).
 
 4. **Automatic Solid Weight Percent ($\text{wt}\%$) Conversion**:
    When `"units": ["wt"]` (or `"wt%"`) and `"relative_to": "Fe"` are defined, MANTIS uses sediment porosity ($\phi$) and dry grain density ($\rho_s = 2.6\text{ g/cm}^3$) to convert volumetric concentrations ($\text{mmol/L}$) to dry weight percent:
