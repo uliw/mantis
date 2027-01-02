@@ -1528,12 +1528,18 @@ def save_state(c, filename, mp=None):
         elif isinstance(var, np.ndarray):
             state_dict[key] = var
 
+    if mp is not None and getattr(mp, "z", None) is not None:
+        state_dict["_z"] = np.asarray(mp.z, dtype=np.float64)
+
     np.savez_compressed(filename, **state_dict)
     print(f"State saved to {filename}")
 
 
-def read_state(c, filename):
+def read_state(c, filename, z=None):
     """Read concentration profiles (state) from a compressed numpy file and update ``c``.
+
+    When ``z`` is provided and the state file contains grid coordinates (``_z``),
+    profiles are linearly interpolated onto ``z`` if the grids differ.
 
     Parameters
     ----------
@@ -1541,6 +1547,8 @@ def read_state(c, filename):
         Container holding species variables.
     filename : str or pathlib.Path
         Path to the ``.npz`` state file.
+    z : array-like or None, optional
+        Target cell-center coordinates in meters for grid interpolation.
 
     Returns
     -------
@@ -1553,20 +1561,83 @@ def read_state(c, filename):
         print(f"Warning: State file {filename} not found. Skipping initialization.")
         return False
 
+    z_new = np.asarray(z, dtype=np.float64) if z is not None else None
+    if z_new is None:
+        # Automatically infer target grid coordinates from FiPy CellVariables in `c`
+        for var in c.values():
+            mesh = getattr(var, "mesh", None)
+            if mesh is not None and hasattr(mesh, "cellCenters"):
+                cc = getattr(mesh.cellCenters, "value", mesh.cellCenters)
+                if isinstance(cc, np.ndarray) and cc.ndim > 1:
+                    z_new = np.asarray(cc[0], dtype=np.float64)
+                elif hasattr(cc, "__getitem__"):
+                    first = cc[0]
+                    z_new = np.asarray(getattr(first, "value", first), dtype=np.float64)
+                else:
+                    z_new = np.asarray(cc, dtype=np.float64)
+                break
+
+    interpolated = False
+    rescaled_normalized = False
+    n_old = None
+    len_old = None
+
     with np.load(filename) as data:
+        z_old = np.asarray(data["_z"], dtype=np.float64) if "_z" in data.files else None
         for key in data.files:
+            if key == "_z":
+                continue
             if hasattr(c, key):
                 var = getattr(c, key)
+                arr = np.asarray(data[key], dtype=np.float64)
+                if z_new is not None:
+                    if z_old is not None and (
+                        len(arr) != len(z_new)
+                        or not np.allclose(z_old, z_new, rtol=1e-9, atol=1e-12)
+                    ):
+                        arr = np.interp(z_new, z_old, arr)
+                        interpolated = True
+                        n_old = len(z_old)
+                        len_old = float(z_old[-1])
+                    elif len(arr) != len(z_new):
+                        n_old = len(arr)
+                        arr = np.interp(
+                            np.linspace(0.0, 1.0, len(z_new)),
+                            np.linspace(0.0, 1.0, len(arr)),
+                            arr,
+                        )
+                        rescaled_normalized = True
+                elif hasattr(var, "value") and len(arr) != len(np.asarray(var.value)):
+                    n_target = len(np.asarray(var.value))
+                    n_old = len(arr)
+                    arr = np.interp(
+                        np.linspace(0.0, 1.0, n_target),
+                        np.linspace(0.0, 1.0, len(arr)),
+                        arr,
+                    )
+                    rescaled_normalized = True
                 if hasattr(var, "setValue"):
-                    var.setValue(data[key])
+                    var.setValue(arr)
                 else:
-                    c[key] = data[key]
+                    c[key] = arr
             else:
                 print(
                     f"Warning: Species {key} found in state file but not in model container."
                 )
 
-    print(f"State loaded from {filename}")
+    if interpolated and z_new is not None:
+        print(
+            f"State loaded and interpolated from {filename} "
+            f"({n_old} cells, L={len_old:.4g} m -> {len(z_new)} cells, L={float(z_new[-1]):.4g} m)"
+        )
+    elif rescaled_normalized:
+        n_target_str = len(z_new) if z_new is not None else "target"
+        print(
+            f"Warning: State file '{filename}' lacks '_z' coordinates; "
+            f"rescaled species profiles by normalized grid index ({n_old} -> {n_target_str} cells)."
+        )
+    else:
+        print(f"State loaded from {filename}")
     return True
 
 
@@ -1945,6 +2016,7 @@ def check_reactant_coexistence(
     min_cells_resolved: int = 3,
     verbose: bool = True,
     force_grid_report: bool = False,
+    current_grid_setup: list | None = None,
 ) -> list[dict]:
     """Analyze post-simulation concentration profiles for numerical reactant co-existence.
 
@@ -2097,9 +2169,17 @@ def check_reactant_coexistence(
         if r_max <= 1e-20:
             continue  # Inactive or non-intersecting front
 
-        front_mask = r_proxy >= (threshold_rel * r_max)
-        n_cells = int(np.sum(front_mask))
+        active = r_proxy >= (threshold_rel * r_max)
         idx_peak = int(np.argmax(r_proxy))
+        left = idx_peak
+        while left > 0 and active[left - 1]:
+            left -= 1
+        right = idx_peak
+        while right < len(z) - 1 and active[right + 1]:
+            right += 1
+        front_mask = np.zeros_like(active, dtype=bool)
+        front_mask[left : right + 1] = True
+        n_cells = int(np.sum(front_mask))
 
         z_peak = float(z[idx_peak])
         dz_peak = float(dz[idx_peak])
@@ -2120,6 +2200,8 @@ def check_reactant_coexistence(
                 k_candidates += ["Fe3_hs", "Fe3_H2S_tot", "Fe3_h2s"]
             elif k_key == "fe2_h2s":
                 k_candidates += ["FeS_isp", "fe2_h2s", "FeS_H2S_tot"]
+            elif k_key == "CH4_SO4":
+                k_candidates += ["k_AOM", "AOM", "CH4_SO4"]
 
             for cand in k_candidates:
                 if hasattr(k, cand):
@@ -2211,7 +2293,7 @@ def check_reactant_coexistence(
 
         z_front_min = float(np.min(z[front_mask]))
         z_front_max = float(np.max(z[front_mask]))
-        target_dz = min(dz_peak * 0.33, 0.001)
+        target_dz = dz_peak * 0.33
         if delta_phys is not None:
             target_dz = min(target_dz, delta_phys * 0.5)
 
@@ -2246,15 +2328,37 @@ def check_reactant_coexistence(
                 f"  Front cell span (N_cells): {n_cells} cell(s) (minimum recommended: >= {min_cells_resolved})\n"
                 f"  Peak cell flux fraction: {peak_cell_flux_frac * 100:.1f}%\n"
                 f"  Local spatial Damköhler (Da_II): {da_ii_str}\n"
-                f"  Reasons: {'; '.join(reasons)}\n"
-                f"  --> Action recommended: In grid_setup, refine the mesh around z = [{z_front_min * 100:.4f}, {z_front_max * 100:.4f}] cm "
-                f"to spacing <= {target_dz * 1e3:.4f} mm."
+                f"  Reasons: {'; '.join(reasons)}"
             )
-            warnings_found.append(msg)
+            warnings_found.append((msg, z_front_min, z_front_max, target_dz))
             if verbose:
                 print(msg)
 
-    if (force_grid_report and results) or (verbose and not warnings_found and results):
+    if warnings_found and results:
+        rec = recommend_grid_setup(
+            mesh_or_z=mesh_or_z,
+            front_results=results,
+            verbose=False,
+            force=True,
+            refine_only=True,
+            current_grid_setup=current_grid_setup,
+        )
+        if verbose:
+            if rec is not None:
+                lines = [
+                    f"  --> Action recommended: Update grid_setup "
+                    f"({rec['n_current']} -> {rec['n_recommended']} cells):",
+                ]
+                lines.extend(format_grid_setup_lines(rec["grid_setup"], indent="      "))
+                print("\n".join(lines))
+            else:
+                for _, z_fmin, z_fmax, t_dz in warnings_found:
+                    print(
+                        f"  --> Action recommended: In grid_setup, refine the mesh around "
+                        f"z = [{z_fmin * 100:.4f}, {z_fmax * 100:.4f}] cm "
+                        f"to spacing <= {t_dz * 1e3:.4f} mm."
+                    )
+    elif (force_grid_report and results) or (verbose and results):
         recommend_grid_setup(
             mesh_or_z=mesh_or_z,
             front_results=results,
@@ -2274,6 +2378,8 @@ def recommend_grid_setup(
     growth_ratio: float = 1.25,
     verbose: bool = True,
     force: bool = False,
+    refine_only: bool = False,
+    current_grid_setup: list | None = None,
 ) -> dict | None:
     """Recommend a coarsened ``grid_setup`` when active reaction fronts are over-resolved.
 
@@ -2348,12 +2454,27 @@ def recommend_grid_setup(
     if domain_len <= 0:
         return None
 
-    # Allow coarsening away from fronts up to the current max spacing or 5% of domain
+    # Allow coarsening away from fronts unless refine_only=True preserves existing spacing
     dz_coarse = min(domain_len * 0.25, max(float(np.max(dz)), 0.05 * domain_len))
-    dz_target = np.full(n_current, dz_coarse, dtype=float)
+    dz_target = dz.copy() if refine_only else np.full(n_current, dz_coarse, dtype=float)
 
     breakpoints = {z_min, z_max}
+    if refine_only and current_grid_setup:
+        for sec in current_grid_setup:
+            if len(sec) >= 2:
+                try:
+                    b0 = _to_meters(sec[0])
+                    b1 = _to_meters(sec[1])
+                    if z_min < b0 < z_max:
+                        breakpoints.add(float(b0))
+                    if z_min < b1 < z_max:
+                        breakpoints.add(float(b1))
+                except Exception:
+                    continue
+
     for r in front_results:
+        if refine_only and not r.get("is_warning"):
+            continue
         zf0, zf1 = r["front_bounds"]
         dz_peak = float(r["dz_peak"])
         width = max(zf1 - zf0, dz_peak)
@@ -2381,14 +2502,30 @@ def recommend_grid_setup(
         breakpoints.add(w0)
         breakpoints.add(w1)
 
-    # Smooth grading forward and backward across current cell array
+    # Smooth grading by physical distance (not cell index) forward and backward
+    slope = max(growth_ratio - 1.0, 0.05)
     for i in range(1, n_current):
-        dz_target[i] = min(dz_target[i], dz_target[i - 1] * growth_ratio)
+        dz_target[i] = min(dz_target[i], dz_target[i - 1] + slope * (z[i] - z[i - 1]))
     for i in range(n_current - 2, -1, -1):
-        dz_target[i] = min(dz_target[i], dz_target[i + 1] * growth_ratio)
+        dz_target[i] = min(dz_target[i], dz_target[i + 1] + slope * (z[i + 1] - z[i]))
 
     # Build contiguous [start, stop, start_dz, stop_dz] sections from sorted breakpoints
     pts = sorted(breakpoints)
+    extra_pts = set(pts)
+    for i in range(len(pts) - 1):
+        s0, s1 = pts[i], pts[i + 1]
+        if s1 - s0 <= 1e-12:
+            continue
+        interior = (z > s0) & (z < s1)
+        if np.any(interior):
+            dz0 = float(np.interp(s0, z, dz_target))
+            dz1 = float(np.interp(s1, z, dz_target))
+            sub_z = z[interior]
+            sub_dz = dz_target[interior]
+            idx_max = int(np.argmax(sub_dz))
+            if float(sub_dz[idx_max]) > 1.5 * max(dz0, dz1):
+                extra_pts.add(float(sub_z[idx_max]))
+    pts = sorted(extra_pts)
     sections = []
     for i in range(len(pts) - 1):
         s0, s1 = pts[i], pts[i + 1]
@@ -2434,11 +2571,8 @@ def recommend_grid_setup(
             "\n[TIP: Grid Coarsening Opportunity]",
             f"  Current grid: {n_current} cells -> Recommended: {n_recommended} cells "
             f"({savings_fraction * 100:.1f}% fewer cells)",
-            "  Suggested grid_setup = [",
         ]
-        for s in sections:
-            lines.append(f"      [{s[0]:.6g}, {s[1]:.6g}, {s[2]:.6g}, {s[3]:.6g}],")
-        lines.append("  ]")
+        lines.extend(format_grid_setup_lines(sections, indent="  "))
         print("\n".join(lines))
 
     return {
@@ -2447,6 +2581,31 @@ def recommend_grid_setup(
         "n_recommended": n_recommended,
         "savings_fraction": savings_fraction,
     }
+
+
+def _format_length_with_unit(val: Any) -> str:
+    """Format a length in meters as a quoted human-readable unit string (mm/cm/m)."""
+    if isinstance(val, str):
+        return f'"{val}"'
+    v = float(val)
+    if v == 0.0:
+        return '"0 cm"'
+    av = abs(v)
+    if av >= 1.0:
+        return f'"{v:.4g} m"'
+    if av >= 0.01:
+        return f'"{v * 100.0:.4g} cm"'
+    return f'"{v * 1000.0:.4g} mm"'
+
+
+def format_grid_setup_lines(sections: list, indent: str = "  ") -> list[str]:
+    """Return pasteable ``grid_setup=[...],`` lines with human-readable units."""
+    lines = [f"{indent}grid_setup=["]
+    for s in sections:
+        formatted = ", ".join(_format_length_with_unit(v) for v in s)
+        lines.append(f"{indent}    [{formatted}],")
+    lines.append(f"{indent}],")
+    return lines
 
 
 def save_data_async(
